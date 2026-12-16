@@ -43,7 +43,7 @@ def verify_archive(archive, root):
     if manifest.read_text(encoding="utf-8").splitlines() != [f"{digest}  {archive.name}"]:
         raise RuntimeError("SHA256SUMS.txt does not match the release archive.")
 
-    forbidden = {".git", ".env", "config.json", "accounts.txt", "rebind_tasks.txt", "work", "tests"}
+    forbidden = {".git", ".env", "config.json", "accounts.txt", "rebind_tasks.txt", "work"}
     with zipfile.ZipFile(archive) as package:
         paths = set()
         for entry in package.infolist():
@@ -52,6 +52,7 @@ def verify_archive(archive, root):
             if (
                 member.is_absolute() or not member.parts or ".." in member.parts
                 or "\\" in entry.filename or ":" in entry.filename or key in paths
+                or member.parts[0].casefold() == "tests"
                 or any(part.casefold() in forbidden or part.casefold().endswith(".log")
                        for part in member.parts)
             ):
