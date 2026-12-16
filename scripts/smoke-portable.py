@@ -99,10 +99,16 @@ def verify_launcher(root, python):
         raise RuntimeError("The portable launcher is missing.")
 
     try:
-        launch = run([str(launcher), "--background"], root, timeout=45)
+        # A detached server can inherit the launcher's outer pipe handles. Do not
+        # capture those handles: communicate() would wait for the server to exit.
+        launch = subprocess.run(
+            [str(launcher), "--background"], cwd=root, timeout=45,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, creationflags=NO_WINDOW,
+        )
         contents = log.read_text(encoding="utf-8") if log.is_file() else ""
         if launch.returncode:
-            require_success(launch, f"Portable launcher\n{contents[-2500:]}")
+            raise RuntimeError(f"Portable launcher exited {launch.returncode}.\n{contents[-2500:]}")
         owners = bundled_server_pids(root, python)
         if len(owners) != 1:
             raise RuntimeError("Expected one server process from the extracted interpreter.")
@@ -141,9 +147,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="console-smoke-") as temp:
         root = Path(temp) / "中文 空格"
         root.mkdir()
+        print("Checking release checksum and extraction...", flush=True)
         verify_archive(args.archive.resolve(strict=True), root)
         python = root / "runtime" / "python" / "python.exe"
         options = [str(python), "-X", "utf8", "-B"]
+        print("Checking embedded Python native dependencies...", flush=True)
         probe = run(options + [
             "-c",
             "import curl_cffi, curl_cffi.requests; "
@@ -154,6 +162,7 @@ def main():
         build_info = json.loads((root / "build-info.json").read_text(encoding="utf-8"))
         if build_info["dependencies"]["curl_cffi"] != probe.stdout.strip():
             raise RuntimeError("Installed curl_cffi version did not match the build metadata.")
+        print("Checking protocol command entry points...", flush=True)
         for script in ("extras/pyops.py", "extras/gpt2fa/logout_all.py"):
             help_result = run(options + [script, "--help"], root)
             require_success(help_result, script + " --help")
@@ -162,11 +171,13 @@ def main():
         test_copy.mkdir()
         for source in args.tests_dir.resolve(strict=True).glob("test_*.py"):
             shutil.copyfile(source, test_copy / source.name)
+        print("Running offline tests with the embedded interpreter...", flush=True)
         tests = run(options + ["-m", "unittest", "discover", "-s", str(test_copy), "-v"], root)
         require_success(tests, "Offline unit tests")
         count = re.search(r"Ran\s+(\d+)\s+tests?", tests.stderr + tests.stdout)
         if count is None or int(count[1]) != args.expected_tests:
             raise RuntimeError(f"Expected {args.expected_tests} offline unit tests.\n{tests.stderr}")
+        print("Checking EXE startup and local HTTP endpoints...", flush=True)
         verify_launcher(root, python)
         print(f"Verified {args.archive.name}, curl_cffi {probe.stdout.strip()}, "
               f"{count[1]} offline tests, and the bundled launcher.")

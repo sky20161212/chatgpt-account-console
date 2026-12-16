@@ -62,6 +62,7 @@ jobs:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: ./scripts/build-release.ps1 -Version $env:RELEASE_VERSION -OutputDir dist
       - name: Test the extracted portable package
+        timeout-minutes: 5
         shell: pwsh
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
