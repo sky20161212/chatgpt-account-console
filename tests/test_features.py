@@ -338,6 +338,24 @@ class DoctorTests(unittest.TestCase):
         proxy_check = next(c for c in rep["checks"] if c["id"] == "proxy")
         self.assertIn("代理池 2 个", proxy_check["detail"])
 
+    def test_node_env_strips_host_preload(self):
+        old = {k: app.os.environ.get(k) for k in ("NODE_OPTIONS", "ELECTRON_RUN_AS_NODE")}
+        app.os.environ["NODE_OPTIONS"] = "--require=some-host-preload.js"
+        app.os.environ["ELECTRON_RUN_AS_NODE"] = "1"
+        try:
+            env = app._node_env({"EXTRA": "1"})
+            self.assertNotIn("NODE_OPTIONS", env)
+            self.assertNotIn("ELECTRON_RUN_AS_NODE", env)
+            self.assertEqual(env.get("EXTRA"), "1")
+            self.assertEqual(env.get("TOSUB2_PYTHON"), app.sys.executable)
+            self.assertEqual(env.get("PYTHONUTF8"), "1")
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    app.os.environ.pop(k, None)
+                else:
+                    app.os.environ[k] = v
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -101,6 +101,9 @@ def load_config(path):
 def _node_env(extra=None):
     """让 Node 侧脚本复用启动本网站的同一个 Python（curl_cffi 安装在这里）。"""
     env = dict(os.environ)
+    # 清掉宿主工具（Electron/IDE 终端等）注入的 Node 预加载变量，避免子进程 node 启动异常。
+    for noisy in ("NODE_OPTIONS", "ELECTRON_RUN_AS_NODE"):
+        env.pop(noisy, None)
     if not (env.get("TOSUB2_PYTHON") or "").strip():
         env["TOSUB2_PYTHON"] = sys.executable
     env["PYTHONIOENCODING"] = "utf-8"
@@ -2020,7 +2023,8 @@ def _module_available(name):
 
 def _cmd_version(cmd):
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=6, encoding="utf-8", **_no_window())
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=6, encoding="utf-8",
+                              env=_node_env(), **_no_window())
         text = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
         return (text[0].strip() if text else ""), proc.returncode
     except Exception as exc:
