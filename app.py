@@ -16,8 +16,13 @@ ChatGPT 账号运维本地网站 —— 后端服务
 """
 
 import argparse
+import base64
+import csv
+import importlib.util
+import io
 import json
 import os
+import random
 import re
 import socket
 import subprocess
@@ -25,11 +30,12 @@ import sys
 import threading
 import time
 import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
@@ -39,6 +45,10 @@ import mail_bridge  # 复用已验证的 Outlook 取件/验证码提取逻辑
 # ---- 默认配置（可被 config.json 覆盖）----
 DEFAULTS = {
     "proxy": "auto",
+    "proxy_pool": "",
+    "delay_min_seconds": 3,
+    "delay_max_seconds": 8,
+    "circuit_breaker_limit": 2,
     "to_sub2_dir": "extras/toSub2",
     "rotate_dir": "extras/rotate-2fa",
     "rebind_script": "extras/toSub2/rebind-tosub2.mjs",
@@ -84,6 +94,7 @@ def load_config(path):
                 cfg["rebind_script"] = str(fallback)
     else:
         cfg["rebind_script"] = str(Path(cfg["to_sub2_dir"]) / "rebind-tosub2.mjs")
+    cfg["_config_path"] = str(p.resolve())
     return cfg
 
 
@@ -123,10 +134,29 @@ def _normalize_proxy_url(value):
     if not text:
         return ""
     if "://" not in text:
+        # 支持 host:port:user:pass（代理池常用写法）
+        m = re.fullmatch(r"([^:@\s]+):(\d+):([^:@\s]+):(.+)", text)
+        if m:
+            host, port, user, pwd = m.groups()
+            return f"http://{quote(user, safe='-._~')}:{quote(pwd, safe='-._~')}@{host}:{port}"
         text = "http://" + text
     if text.lower().startswith("socks5://"):
         text = "socks5h://" + text.split("://", 1)[1]
     return text
+
+
+def _mask_proxy_url(url):
+    """隐藏代理 URL 中的账号密码，便于在日志/页面展示。"""
+    text = str(url or "")
+    if "@" not in text:
+        return text
+    try:
+        scheme, rest = text.split("://", 1)
+        creds, host = rest.rsplit("@", 1)
+        user = creds.split(":", 1)[0]
+        return f"{scheme}://{user}:***@{host}"
+    except Exception:
+        return text
 
 
 def _proxy_from_env():
@@ -242,6 +272,381 @@ def current_proxy(force=False):
 def proxy_label():
     url, source = resolve_proxy()
     return f"{url}（{source}）" if url else source
+
+
+# ---- 代理池轮换 / 出口检测 / 防风控 ----
+_RESTRICTED_COUNTRIES = {"CN", "HK", "MO", "RU", "BY", "KP", "IR", "SY", "CU"}
+_COUNTRY_TO_LOCALE = {
+    "US": "us", "CA": "us", "AU": "us", "JP": "jp", "SG": "sg",
+    "TW": "tw", "HK": "hk", "GB": "gb", "UK": "gb", "IE": "gb", "DE": "de",
+}
+_DATACENTER_HINTS = (
+    "amazon", "aws", "digitalocean", "hetzner", "ovh", "vultr", "linode",
+    "alibaba", "tencent", "oracle", "google cloud", "microsoft", "azure",
+)
+_RISK_KEYWORDS = (
+    "too many requests", "rate_limit", "rate limit", "rate_limited", "rate-limited",
+    "ratelimit", "cloudflare", "turnstile", "captcha", "challenge",
+    "verify you are human", "just a moment", "ip_blocked", "proxy_risk_control",
+    "risk_control", "risk control", "access denied", "suspicious", "blocked",
+    "风控", "人机验证", "验证码拦截",
+)
+_proxy_pool_lock = threading.Lock()
+_proxy_pool_cursor = {"i": 0}
+
+
+def parse_proxy_pool(value):
+    """把配置里的代理池（多行字符串 / 列表）解析成规范化代理 URL 列表。"""
+    if isinstance(value, (list, tuple)):
+        items = [str(x).strip() for x in value]
+    else:
+        items = [s.strip() for s in re.split(r"[\r\n;,]+", str(value or ""))]
+    out = []
+    for item in items:
+        if not item or item.startswith("#"):
+            continue
+        low = item.lower()
+        if low in _DIRECT_PROXY_VALUES or low in _AUTO_PROXY_VALUES:
+            continue
+        url = _normalize_proxy_url(item)
+        if url:
+            out.append(url)
+    return out
+
+
+def proxy_pool_list():
+    return parse_proxy_pool(CFG.get("proxy_pool") if CFG else "")
+
+
+def pick_pool_proxy():
+    """按提交顺序轮询代理池；代理池为空返回 None（交由 current_proxy 动态检测）。"""
+    pool = proxy_pool_list()
+    if not pool:
+        return None
+    with _proxy_pool_lock:
+        url = pool[_proxy_pool_cursor["i"] % len(pool)]
+        _proxy_pool_cursor["i"] += 1
+    return url
+
+
+def task_proxy_for(payload):
+    """为任务选择代理：任务专属代理 > 代理池轮换 > None（动态跟随配置/自动检测）。
+
+    返回 None 表示未指定（运行时走 current_proxy()）；返回 "" 表示显式直连。
+    """
+    raw = str((payload or {}).get("proxy") or "").strip()
+    if raw:
+        low = raw.lower()
+        if low in _DIRECT_PROXY_VALUES:
+            return ""
+        if low in _AUTO_PROXY_VALUES:
+            return pick_pool_proxy()
+        return _normalize_proxy_url(raw)
+    return pick_pool_proxy()
+
+
+def task_proxy(task):
+    """任务实际使用的代理地址；空串表示直连。"""
+    p = task.get("_proxy")
+    if p is None:
+        return current_proxy()
+    return p
+
+
+def check_egress(proxy_url=None, timeout=10):
+    """检测当前/指定代理出口 IP、地区、ASN 与延迟（用于配置页「检测出口」）。"""
+    url = current_proxy() if proxy_url is None else proxy_url
+    t0 = time.time()
+    result = {
+        "ok": False, "proxy": _mask_proxy_url(url) or "直连",
+        "ip": "", "country": "", "region": "", "city": "", "org": "",
+        "latency_ms": 0, "restricted": False, "suggested_locale": "",
+        "warning": "", "error": "",
+    }
+    try:
+        data = {}
+        curl_ok = False
+        try:
+            from curl_cffi import requests as cffi_requests  # type: ignore
+            proxies = {"http": url, "https": url} if url else None
+            resp = cffi_requests.get(
+                "https://ipinfo.io/json", proxies=proxies,
+                impersonate="chrome136", timeout=timeout,
+            )
+            if resp.status_code != 200:
+                raise RuntimeError(f"出口检测 HTTP {resp.status_code}")
+            data = resp.json() if resp.text else {}
+            curl_ok = True
+        except ImportError:
+            curl_ok = False
+        if not curl_ok:
+            import urllib.request
+            if url.lower().startswith("socks"):
+                raise RuntimeError("检测 SOCKS 代理需要 curl_cffi：pip install curl_cffi")
+            handler = urllib.request.ProxyHandler({"http": url, "https": url}) if url else urllib.request.ProxyHandler({})
+            opener = urllib.request.build_opener(handler)
+            req = urllib.request.Request("https://ipinfo.io/json", headers={"User-Agent": "chatgpt-account-console"})
+            with opener.open(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+        ms = int((time.time() - t0) * 1000)
+        ip = str(data.get("ip") or "")
+        country = str(data.get("country") or "").upper()
+        org = str(data.get("org") or "")
+        restricted = country in _RESTRICTED_COUNTRIES
+        warning = ""
+        if restricted:
+            warning = f"出口地区 {country} 属于 OpenAI 受限地区，易触发风控，强烈建议更换美/日/新/欧节点"
+        elif any(k in org.lower() for k in _DATACENTER_HINTS):
+            warning = f"检测到常见机房 ASN（{org}），批量操作建议使用住宅或高质量原生 IP"
+        result.update({
+            "ok": True, "ip": ip, "country": country, "region": str(data.get("region") or ""),
+            "city": str(data.get("city") or ""), "org": org, "latency_ms": ms,
+            "restricted": restricted, "suggested_locale": _COUNTRY_TO_LOCALE.get(country, ""),
+            "warning": warning,
+        })
+    except Exception as exc:
+        result["latency_ms"] = int((time.time() - t0) * 1000)
+        result["error"] = str(exc) or exc.__class__.__name__
+    return result
+
+
+def is_risk_message(text):
+    """判断错误信息是否属于上游限流/风控信号（429 / Cloudflare / Turnstile / 人机验证）。"""
+    low = str(text or "").lower()
+    if not low:
+        return False
+    if any(k in low for k in _RISK_KEYWORDS):
+        return True
+    return bool(re.search(r"(?<![0-9A-Za-z])(429|403)(?![0-9A-Za-z])", low))
+
+
+def pacing_bounds():
+    """读取随机间隔上下限（秒）。"""
+    try:
+        lo = float(CFG.get("delay_min_seconds", 0) or 0)
+    except Exception:
+        lo = 0.0
+    try:
+        hi = float(CFG.get("delay_max_seconds", lo) or 0)
+    except Exception:
+        hi = lo
+    lo = max(0.0, min(60.0, lo))
+    hi = max(lo, min(120.0, hi))
+    return lo, hi
+
+
+def circuit_limit():
+    try:
+        return max(0, min(20, int(CFG.get("circuit_breaker_limit", 0) or 0)))
+    except Exception:
+        return 0
+
+
+class RiskBreaker:
+    """按队列统计连续风控次数，达到阈值后打开熔断开关。"""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.consec = 0
+        self.open = False
+        self.reason = ""
+        self.tripped_at = 0.0
+
+    def reset(self):
+        with self._lock:
+            self.consec = 0
+            self.open = False
+            self.reason = ""
+            self.tripped_at = 0.0
+
+    def success(self):
+        with self._lock:
+            self.consec = 0
+
+    def record_risk(self, reason, limit):
+        """记录一次风控失败；返回 (是否刚刚触发熔断, 连续风控次数)。"""
+        with self._lock:
+            self.consec += 1
+            now_open = False
+            if limit and limit > 0 and self.consec >= limit and not self.open:
+                self.open = True
+                self.reason = str(reason or "")[:300]
+                self.tripped_at = time.time()
+                now_open = True
+            return now_open, self.consec
+
+
+def mark_circuit_remaining(manager, current_task, reason):
+    """把队列中尚未开始的任务标记为熔断跳过，返回跳过的任务数。"""
+    skipped = 0
+    with manager.lock:
+        for tid in manager.order:
+            if current_task is not None and tid == current_task.get("id"):
+                continue
+            t = manager.tasks[tid]
+            if t.get("status") == "queued":
+                t["status"] = "failed"
+                t["step"] = "防风控熔断"
+                t["message"] = (
+                    "连续触发上游风控（429 / Cloudflare / 人机验证），已自动熔断并跳过本任务；"
+                    "请更换代理、降低并发或调大随机间隔后重试"
+                )
+                t["raw_code"] = "CIRCUIT_OPEN"
+                t["finished"] = time.time()
+                skipped += 1
+    return skipped
+
+
+def apply_risk_result(manager, task, raw_text):
+    """任务因风控失败时调用：累计连续风控次数，达到阈值则熔断剩余任务。"""
+    if not is_risk_message(raw_text):
+        return False
+    limit = circuit_limit()
+    now_open, consec = manager.breaker.record_risk(raw_text, limit)
+    if now_open:
+        skipped = mark_circuit_remaining(manager, task, raw_text)
+        with manager.lock:
+            task["message"] = (
+                str(task.get("message") or "").rstrip("。") +
+                f"｜连续 {consec} 个任务触发上游风控，已自动熔断并跳过剩余 {skipped} 个任务；"
+                "请更换代理、降低并发或调大随机间隔后重试"
+            )
+    return True
+
+
+def pace_task(manager, task):
+    """多任务同时在队列时，为后续任务加入随机等待；返回 True 表示等待中熔断需中止。"""
+    if manager.breaker.open:
+        return True
+    lo, hi = pacing_bounds()
+    if hi <= 0:
+        return False
+    with manager.lock:
+        others_active = any(
+            tid != task.get("id") and manager.tasks[tid].get("status") in ("queued", "running")
+            for tid in manager.order
+        )
+    if not others_active or int(task.get("_seq", 0)) <= 0:
+        return False
+    wait_s = lo if abs(hi - lo) < 0.05 else random.uniform(lo, hi)
+    wait_s = round(wait_s, 1)
+    with manager.lock:
+        task["step"] = f"防风控间隔等待 {wait_s:g} 秒…"
+    deadline = time.time() + wait_s
+    while time.time() < deadline:
+        if manager.breaker.open or task.get("raw_code") == "CIRCUIT_OPEN":
+            return True
+        time.sleep(min(0.2, max(0.0, deadline - time.time())))
+    return False
+
+
+def begin_task_or_abort(manager, task):
+    """任务真正开始前检查熔断并执行随机间隔；返回 True 表示应中止本任务。"""
+    if task.get("raw_code") == "CIRCUIT_OPEN":
+        return True
+    if manager.breaker.open:
+        with manager.lock:
+            task["status"] = "failed"
+            task["step"] = "防风控熔断"
+            task["message"] = "队列已触发防风控熔断，本任务未执行；请更换代理、降低并发或调大间隔后重试"
+            task["raw_code"] = "CIRCUIT_OPEN"
+            task["finished"] = time.time()
+        return True
+    if pace_task(manager, task):
+        with manager.lock:
+            if task.get("status") != "failed":
+                task["status"] = "failed"
+                task["step"] = "防风控熔断"
+                task["message"] = "等待防风控间隔期间触发熔断，本任务未执行；请更换代理或调大间隔后重试"
+                task["raw_code"] = "CIRCUIT_OPEN"
+                task["finished"] = time.time()
+        return True
+    return False
+
+
+def maybe_reset_breaker(manager):
+    """没有任何排队/运行中任务时，新提交或重试会复位熔断状态。"""
+    with manager.lock:
+        active = any(t.get("status") in ("queued", "running") for t in manager.tasks.values())
+    if not active:
+        manager.breaker.reset()
+
+
+def _masked_proxy_for_config():
+    pool = proxy_pool_list()
+    raw_pool = CFG.get("proxy_pool") if CFG else ""
+    return {
+        "proxy_pool": raw_pool if isinstance(raw_pool, str) else "\n".join(str(x) for x in (raw_pool or [])),
+        "pool_count": len(pool),
+    }
+
+
+def apply_settings(payload, persist=True):
+    """更新可热改的运行配置（代理 / 代理池 / 间隔 / 熔断），并按需写回 config.json。"""
+    updates = {}
+    if "proxy" in payload:
+        raw = str(payload.get("proxy") or "").strip()
+        low = raw.lower()
+        if not raw or low in _AUTO_PROXY_VALUES:
+            updates["proxy"] = "auto"
+        elif low in _DIRECT_PROXY_VALUES:
+            updates["proxy"] = "direct"
+        else:
+            updates["proxy"] = _normalize_proxy_url(raw)
+    if "proxy_pool" in payload:
+        val = payload.get("proxy_pool")
+        if isinstance(val, (list, tuple)):
+            text = "\n".join(str(x).strip() for x in val if str(x).strip())
+        else:
+            text = str(val or "").strip()
+        # 保留原始行文本（规范化在 parse_proxy_pool 中进行）
+        updates["proxy_pool"] = text
+    if "delay_min_seconds" in payload or "delay_max_seconds" in payload:
+        try:
+            lo = float(payload.get("delay_min_seconds", CFG.get("delay_min_seconds", 0) or 0))
+        except Exception:
+            lo = 0.0
+        try:
+            hi = float(payload.get("delay_max_seconds", CFG.get("delay_max_seconds", lo) or lo))
+        except Exception:
+            hi = lo
+        lo = max(0.0, min(60.0, lo))
+        hi = max(lo, min(120.0, hi))
+        updates["delay_min_seconds"] = int(lo) if lo == int(lo) else round(lo, 1)
+        updates["delay_max_seconds"] = int(hi) if hi == int(hi) else round(hi, 1)
+    if "circuit_breaker_limit" in payload:
+        try:
+            cb = int(payload.get("circuit_breaker_limit", 0) or 0)
+        except Exception:
+            cb = 0
+        updates["circuit_breaker_limit"] = max(0, min(20, cb))
+    if "mail_wait_seconds" in payload:
+        try:
+            updates["mail_wait_seconds"] = max(10, min(1800, int(payload.get("mail_wait_seconds"))))
+        except Exception:
+            pass
+    if "mail_poll_seconds" in payload:
+        try:
+            updates["mail_poll_seconds"] = max(1, min(120, int(payload.get("mail_poll_seconds"))))
+        except Exception:
+            pass
+    for k, v in updates.items():
+        CFG[k] = v
+    saved = False
+    if persist and updates:
+        path = CFG.get("_config_path")
+        if path:
+            try:
+                p = Path(path)
+                data = {}
+                if p.exists():
+                    data = json.loads(p.read_text(encoding="utf-8"))
+                data.update(updates)
+                p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                saved = True
+            except Exception:
+                saved = False
+    return updates, saved
 
 
 
@@ -385,6 +790,7 @@ class RebindManager:
         self.order = []
         self.lock = threading.Lock()
         self.executor = ThreadPoolExecutor(max_workers=max_workers)
+        self.breaker = RiskBreaker()
         self.work_dir = ROOT / "work"
         self.work_dir.mkdir(exist_ok=True)
         # 按新邮箱粒度加锁：同一邮箱并发取件互斥，避免 refreshToken 竞态
@@ -392,6 +798,7 @@ class RebindManager:
         self._mail_locks_guard = threading.Lock()
 
     def submit(self, payload):
+        maybe_reset_breaker(self)
         task_id = uuid.uuid4().hex[:12]
         now = time.time()
         task = {
@@ -421,6 +828,8 @@ class RebindManager:
         task["_missing"] = missing
 
         with self.lock:
+            task["_seq"] = len(self.order)
+            task["_proxy"] = task_proxy_for(payload)
             self.tasks[task_id] = task
             self.order.append(task_id)
         self.executor.submit(self._run, task_id)
@@ -439,12 +848,6 @@ class RebindManager:
                 task["finished"] = time.time()
             return
 
-        with self.lock:
-            task["status"] = "running"
-            task["started"] = time.time()
-            task["step"] = "登录旧账号"
-
-        script = Path(CFG["rebind_script"])
         if not script.exists():
             with self.lock:
                 task["status"] = "failed"
@@ -452,6 +855,14 @@ class RebindManager:
                 task["message"] = f"找不到 rebind-tosub2.mjs: {script}（请检查 config.json 的 rebind_script）"
                 task["finished"] = time.time()
             return
+
+        if begin_task_or_abort(self, task):
+            return
+
+        with self.lock:
+            task["status"] = "running"
+            task["started"] = time.time()
+            task["step"] = "登录旧账号"
 
         state_path = self._state_path(task_id)
         cmd = [
@@ -463,7 +874,7 @@ class RebindManager:
             "--new-email", task["new_email"],
             "--to-sub2-dir", CFG["to_sub2_dir"],
             "--state", str(state_path),
-            "--proxy", current_proxy(),
+            "--proxy", task_proxy(task),
         ]
         # 说明：自动接码不再交给 Node 脚本，统一由本进程用 mail_bridge 取件，
         # 这样两种模式都走同一条 begin → 取码 → verify 链路，且 refreshToken 刷新可回写。
@@ -480,6 +891,7 @@ class RebindManager:
                 # 解析最后的 JSON 结果行
                 result = self._parse_result(combined)
                 if result and result.get("ok"):
+                    self.breaker.success()
                     if result.get("step") == "awaiting_code":
                         if task["mail_mode"] == "auto":
                             # 自动模式：发码成功后异步轮询新邮箱取码并 verify（不占用并行槽位）
@@ -521,6 +933,7 @@ class RebindManager:
                     task["raw_code"] = code
                     task["raw_message"] = err_line
                     task["finished"] = time.time()
+                apply_risk_result(self, task, err_line)
                 return
             except subprocess.TimeoutExpired:
                 with self.lock:
@@ -684,6 +1097,8 @@ class RebindManager:
                 with self.lock:
                     task["step"] = f"已取到验证码 {code}，正在校验"
                 ok, msg, raw_code, raw_msg = self._exec_verify(task, state_path, code)
+                if ok:
+                    self.breaker.success()
                 with self.lock:
                     if ok:
                         task["status"] = "success"
@@ -697,6 +1112,8 @@ class RebindManager:
                         task["raw_code"] = raw_code
                         task["raw_message"] = raw_msg
                     task["finished"] = time.time()
+                if not ok:
+                    apply_risk_result(self, task, raw_msg or msg)
                 return
             if err:
                 last_err = err
@@ -718,7 +1135,7 @@ class RebindManager:
             "--step", "verify",
             "--state", state_path,
             "--code", code.strip(),
-            "--proxy", current_proxy(),
+            "--proxy", task_proxy(task),
         ]
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, encoding="utf-8", env=_node_env(), **_no_window())
@@ -750,6 +1167,7 @@ class RebindManager:
 
         ok, msg, raw_code, raw_msg = self._exec_verify(task, state_path, code)
         if ok:
+            self.breaker.success()
             with self.lock:
                 task["status"] = "success"
                 task["step"] = "换绑成功"
@@ -799,8 +1217,10 @@ class RotateManager:
         self.order = []
         self.lock = threading.Lock()
         self.executor = ThreadPoolExecutor(max_workers=max_workers)
+        self.breaker = RiskBreaker()
 
     def submit(self, payload):
+        maybe_reset_breaker(self)
         task_id = uuid.uuid4().hex[:12]
         now = time.time()
         task = {
@@ -819,6 +1239,8 @@ class RotateManager:
         missing = [k for k in ("email", "password", "totp_secret") if not task[k]]
         task["_missing"] = missing
         with self.lock:
+            task["_seq"] = len(self.order)
+            task["_proxy"] = task_proxy_for(payload)
             self.tasks[task_id] = task
             self.order.append(task_id)
         self.executor.submit(self._run, task_id)
@@ -834,11 +1256,6 @@ class RotateManager:
                 task["finished"] = time.time()
             return
 
-        with self.lock:
-            task["status"] = "running"
-            task["started"] = time.time()
-            task["step"] = "登录并更换 2FA"
-
         rotate_script = Path(CFG["rotate_dir"]) / "rotate-2fa.mjs"
         if not rotate_script.exists():
             with self.lock:
@@ -847,6 +1264,14 @@ class RotateManager:
                 task["message"] = f"找不到 rotate-2fa.mjs: {rotate_script}（请检查 config.json 的 rotate_dir）"
                 task["finished"] = time.time()
             return
+
+        if begin_task_or_abort(self, task):
+            return
+
+        with self.lock:
+            task["status"] = "running"
+            task["started"] = time.time()
+            task["step"] = "登录并更换 2FA"
 
         line = f"{task['email']}----{task['password']}----{task['totp_secret']}"
         result_path = ROOT / f"tmp_rotate_{task_id}.txt"
@@ -870,7 +1295,7 @@ class RotateManager:
                     ["node", str(rotate_script), line,
                      "--to-sub2-dir", CFG["to_sub2_dir"],
                      "--output", str(result_path),
-                     "--proxy", current_proxy()],
+                     "--proxy", task_proxy(task)],
                     capture_output=True, text=True, timeout=300, encoding="utf-8",
                     env=_node_env(), **_no_window(),
                 )
@@ -912,6 +1337,10 @@ class RotateManager:
                     task["step"] = "2FA 更换失败"
                     task["message"] = explain_rotate_failure(reason)
                 task["finished"] = time.time()
+            if new_secret:
+                self.breaker.success()
+            else:
+                apply_risk_result(self, task, reason)
         except subprocess.TimeoutExpired:
             with self.lock:
                 task["status"] = "failed"
@@ -995,11 +1424,13 @@ class LogoutManager:
         self.order = []
         self.lock = threading.Lock()
         self.executor = ThreadPoolExecutor(max_workers=max_workers)
+        self.breaker = RiskBreaker()
         self.script = ROOT / "extras" / "gpt2fa" / "logout_all.py"
         self.work_dir = ROOT / "work" / "logout"
         self.work_dir.mkdir(parents=True, exist_ok=True)
 
     def submit(self, payload):
+        maybe_reset_breaker(self)
         task_id = uuid.uuid4().hex[:12]
         now = time.time()
         task = {
@@ -1018,12 +1449,15 @@ class LogoutManager:
         missing = [k for k in ("email", "password", "totp_secret") if not task[k]]
         task["_missing"] = missing
         with self.lock:
+            task["_seq"] = len(self.order)
+            task["_proxy"] = task_proxy_for(payload)
             self.tasks[task_id] = task
             self.order.append(task_id)
         self.executor.submit(self._run, task_id)
         return task_id
 
     def retry(self, task_id):
+        maybe_reset_breaker(self)
         with self.lock:
             task = self.tasks.get(task_id)
             if not task:
@@ -1034,12 +1468,14 @@ class LogoutManager:
             task["step"] = "等待重试"
             task["message"] = ""
             task["device_count"] = 0
+            task.pop("raw_code", None)
             task["started"] = None
             task["finished"] = None
         self.executor.submit(self._run, task_id)
         return True, ""
 
     def retry_failed(self):
+        maybe_reset_breaker(self)
         with self.lock:
             ids = [tid for tid in self.order
                    if self.tasks[tid]["status"] == "failed" and not self.tasks[tid].get("_missing")]
@@ -1049,6 +1485,7 @@ class LogoutManager:
                 task["step"] = "等待重试"
                 task["message"] = ""
                 task["device_count"] = 0
+                task.pop("raw_code", None)
                 task["started"] = None
                 task["finished"] = None
         for tid in ids:
@@ -1089,6 +1526,9 @@ class LogoutManager:
                 task["finished"] = time.time()
             return
 
+        if begin_task_or_abort(self, task):
+            return
+
         with self.lock:
             task["status"] = "running"
             task["started"] = time.time()
@@ -1115,7 +1555,7 @@ class LogoutManager:
                      "--email", task["email"],
                      "--password", task["password"],
                      "--totp", task["totp_secret"],
-                     "--proxy", current_proxy(),
+                     "--proxy", task_proxy(task),
                      "--timeout", "40",
                      "--result", str(result_path)],
                     capture_output=True, text=True, timeout=240, encoding="utf-8",
@@ -1130,6 +1570,7 @@ class LogoutManager:
                         data = None
 
                 if isinstance(data, dict) and data.get("ok"):
+                    self.breaker.success()
                     n = int(data.get("device_count") or 0)
                     with self.lock:
                         task["status"] = "success"
@@ -1149,7 +1590,9 @@ class LogoutManager:
                 task["status"] = "failed"
                 task["step"] = "退出登录失败"
                 task["message"] = explain_logout_failure(message, code)
+                task["raw_code"] = code
                 task["finished"] = time.time()
+            apply_risk_result(self, task, f"{message} {code}")
         except subprocess.TimeoutExpired:
             with self.lock:
                 task["status"] = "failed"
@@ -1304,6 +1747,7 @@ class CockpitManager:
         self.order = []
         self.lock = threading.Lock()
         self.executor = ThreadPoolExecutor(max_workers=max_workers)
+        self.breaker = RiskBreaker()
         out_dir = Path(CFG.get("cockpit_output_dir") or "work/cockpit")
         if not out_dir.is_absolute():
             out_dir = ROOT / out_dir
@@ -1311,6 +1755,7 @@ class CockpitManager:
         self.out_dir.mkdir(parents=True, exist_ok=True)
 
     def submit(self, payload):
+        maybe_reset_breaker(self)
         task_id = uuid.uuid4().hex[:12]
         now = time.time()
         task = {
@@ -1330,6 +1775,8 @@ class CockpitManager:
         missing = [k for k in ("email", "password", "totp_secret") if not task[k]]
         task["_missing"] = missing
         with self.lock:
+            task["_seq"] = len(self.order)
+            task["_proxy"] = task_proxy_for(payload)
             self.tasks[task_id] = task
             self.order.append(task_id)
         self.executor.submit(self._run, task_id)
@@ -1354,6 +1801,9 @@ class CockpitManager:
                 task["finished"] = time.time()
             return
 
+        if begin_task_or_abort(self, task):
+            return
+
         with self.lock:
             task["status"] = "running"
             task["started"] = time.time()
@@ -1366,7 +1816,7 @@ class CockpitManager:
             "--email", task["email"],
             "--output-mode", "sub2api",
             "--sub2api-out", str(sub2api_path),
-            "--proxy", current_proxy(),
+            "--proxy", task_proxy(task),
         ]
         env = _node_env({
             "CHATGPT_LOGIN_PASSWORD": task["password"],
@@ -1426,6 +1876,7 @@ class CockpitManager:
                     task["step"] = "导出失败"
                     task["message"] = explain_cockpit_failure(err_line, combined)
                     task["finished"] = time.time()
+                apply_risk_result(self, task, err_line + "\n" + combined)
                 return
 
             # 成功读取并转换为 Cockpit JSON
@@ -1446,6 +1897,7 @@ class CockpitManager:
                 out_path.write_text(json.dumps(cockpit, ensure_ascii=False, indent=2), encoding="utf-8")
             except Exception:
                 pass
+            self.breaker.success()
             with self.lock:
                 task["status"] = "success"
                 task["step"] = "导出成功"
@@ -1464,6 +1916,7 @@ class CockpitManager:
 
     def retry(self, task_id):
         """按任务里保存的账号信息重新提交一次提取（失败重试 / 手动重跑）。"""
+        maybe_reset_breaker(self)
         with self.lock:
             t = self.tasks.get(task_id)
             if not t:
@@ -1475,6 +1928,7 @@ class CockpitManager:
             t["status"] = "queued"
             t["step"] = "等待重试提取"
             t["message"] = ""
+            t.pop("raw_code", None)
             t["cockpit_json"] = None
             t["account_id"] = ""
             t["started"] = None
@@ -1513,6 +1967,20 @@ class CockpitManager:
                 })
             return out
 
+    def token_accounts(self):
+        """返回 Cockpit 导出成功任务的账号快照（含令牌与素材），供导出中心使用。"""
+        with self.lock:
+            out = []
+            for tid in self.order:
+                t = self.tasks[tid]
+                if t.get("status") == "success" and t.get("cockpit_json"):
+                    item = dict(t["cockpit_json"])
+                    item["_email"] = t.get("email") or item.get("email") or ""
+                    item["_password"] = t.get("password") or ""
+                    item["_totp"] = t.get("totp_secret") or ""
+                    out.append(item)
+            return out
+
     def export(self, task_id=None):
         """导出 Cockpit JSON 文本；task_id 为空时导出所有成功任务。"""
         with self.lock:
@@ -1540,6 +2008,381 @@ class CockpitManager:
             "count": len(objs),
             "filename": f"cockpit-accounts-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json",
         }, ""
+
+
+# ---- 环境自检（Doctor）----
+def _module_available(name):
+    try:
+        return importlib.util.find_spec(name) is not None
+    except Exception:
+        return False
+
+
+def _cmd_version(cmd):
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=6, encoding="utf-8", **_no_window())
+        text = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
+        return (text[0].strip() if text else ""), proc.returncode
+    except Exception as exc:
+        return str(exc), -1
+
+
+def build_doctor_report(include_egress=True):
+    """检查运行环境（Python / Node / 脚本 / 依赖 / 配置 / 代理出口），返回逐项结果。"""
+    checks = []
+
+    def add(cid, name, status, detail, hint=""):
+        checks.append({"id": cid, "name": name, "status": status, "detail": detail, "hint": hint})
+
+    # Python 与依赖
+    ver = sys.version.split()[0]
+    py_ok = sys.version_info >= (3, 10)
+    add("python", "Python 版本", "ok" if py_ok else "error",
+        f"{ver} · {sys.executable}",
+        "" if py_ok else "需要 Python 3.10 及以上版本")
+    if _module_available("curl_cffi"):
+        add("curl_cffi", "curl_cffi 依赖", "ok", "已安装")
+    else:
+        add("curl_cffi", "curl_cffi 依赖", "error", "未安装",
+            "在运行本网站的同一个 Python 中执行: python -m pip install -r requirements.txt")
+
+    # Node 与 node_modules
+    node_ver, node_rc = _cmd_version(["node", "--version"])
+    if node_rc == 0 and node_ver:
+        m = re.match(r"v?(\d+)", node_ver)
+        major = int(m.group(1)) if m else 0
+        if major >= 20:
+            add("node", "Node.js", "ok", node_ver)
+        elif major > 0:
+            add("node", "Node.js", "warn", f"{node_ver}（低于 20）", "建议升级到 Node.js 20 及以上")
+        else:
+            add("node", "Node.js", "warn", f"无法识别版本: {node_ver}")
+    else:
+        add("node", "Node.js", "error", f"未找到 node: {node_ver}", "安装 Node.js 20+ 并确保已加入 PATH")
+
+    tosub_dir = Path(CFG.get("to_sub2_dir") or "")
+    nm_dir = tosub_dir / "node_modules"
+    if (nm_dir / "tough-cookie").exists():
+        add("node_modules", "toSub2 Node 依赖", "ok", "node_modules 已安装")
+    elif nm_dir.exists():
+        add("node_modules", "toSub2 Node 依赖", "warn", "node_modules 存在但缺少 tough-cookie",
+            "在 extras/toSub2 下执行 npm ci 重新安装依赖")
+    else:
+        add("node_modules", "toSub2 Node 依赖", "error", f"未找到 {nm_dir}",
+            "在 extras/toSub2 下执行 npm ci（首次必做）")
+
+    # 关键脚本与文件
+    login_script = tosub_dir / "src" / "protocol-login.mjs"
+    rebind_script = Path(CFG.get("rebind_script") or (tosub_dir / "rebind-tosub2.mjs"))
+    rotate_script = Path(CFG.get("rotate_dir") or "") / "rotate-2fa.mjs"
+    logout_script = ROOT / "extras" / "gpt2fa" / "logout_all.py"
+    for cid, name, path, hint in (
+        ("to_sub2", "toSub2 目录", tosub_dir, "修改 config.json 的 to_sub2_dir 指向正确目录"),
+        ("protocol_login", "Codex 登录脚本 protocol-login.mjs", login_script, "确认 extras/toSub2 完整"),
+        ("rebind_script", "邮箱换绑脚本 rebind-tosub2.mjs", rebind_script, "检查 config.json 的 rebind_script"),
+        ("rotate_script", "2FA 更换脚本 rotate-2fa.mjs", rotate_script, "检查 config.json 的 rotate_dir"),
+        ("logout_script", "退出所有登录脚本 logout_all.py", logout_script, "确认 extras/gpt2fa 完整"),
+    ):
+        if path.exists():
+            add(cid, name, "ok", str(path))
+        else:
+            add(cid, name, "error", f"不存在: {path}", hint)
+
+    # 配置文件
+    cfg_path = CFG.get("_config_path")
+    if cfg_path and Path(cfg_path).exists():
+        add("config", "配置文件", "ok", str(cfg_path))
+    else:
+        add("config", "配置文件", "warn", "config.json 不存在，当前使用默认配置",
+            "复制 config.example.json 为 config.json 后重启")
+
+    # 当前代理与代理池
+    url, source = resolve_proxy(force=True)
+    pool = proxy_pool_list()
+    pool_note = f"；代理池 {len(pool)} 个（按任务轮询）" if pool else ""
+    add("proxy", "代理配置", "ok",
+        f"{_mask_proxy_url(url) + '（' + source + '）' if url else source}{pool_note}")
+
+    # 出口检测
+    if include_egress:
+        res = check_egress(timeout=6)
+        if res.get("ok"):
+            detail = f"出口 {res['ip']} · {res['country']} {res.get('city', '')} · {res.get('org', '') or '未知运营商'} · {res['latency_ms']} ms"
+            if res.get("warning"):
+                add("egress", "代理出口连通性", "warn", detail, res["warning"])
+            else:
+                add("egress", "代理出口连通性", "ok", detail)
+        else:
+            add("egress", "代理出口连通性", "error", f"检测失败: {res.get('error') or '未知错误'}",
+                "请确认代理软件已启动且可访问外网；可在配置页「检测出口」查看详情")
+
+    ok = sum(1 for c in checks if c["status"] == "ok")
+    warn = sum(1 for c in checks if c["status"] == "warn")
+    err = sum(1 for c in checks if c["status"] == "error")
+    overall = "error" if err else ("warn" if warn else "ok")
+    return {
+        "overall": overall, "ok": ok, "warn": warn, "error": err,
+        "checked_at": _now_iso(), "checks": checks,
+    }
+
+
+# ---- 多格式导出中心 ----
+SUB2API_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
+EXPORT_FORMATS = [
+    {"key": "cockpit", "label": "Cockpit Tools（扁平 JSON 数组）", "group": "tokens", "ext": "json"},
+    {"key": "auth_json", "label": "Codex 官方 auth.json（多账号打包 ZIP）", "group": "tokens", "ext": "json / zip"},
+    {"key": "sub2api", "label": "Sub2API 标准导入包（sub2api-data v1）", "group": "tokens", "ext": "json"},
+    {"key": "cpa_json", "label": "CPA / CLIProxyAPI（JSON 数组）", "group": "tokens", "ext": "json"},
+    {"key": "cpa_jsonl", "label": "CPA / CLIProxyAPI（每行一条 JSONL）", "group": "tokens", "ext": "jsonl"},
+    {"key": "cpa_dir", "label": "CPA / CLIProxyAPI（分账号 .json，ZIP）", "group": "tokens", "ext": "zip"},
+    {"key": "session_json", "label": "Session JSON（accessToken / authProvider）", "group": "tokens", "ext": "json"},
+    {"key": "pat_json", "label": "PAT JSON（personal_access_token）", "group": "tokens", "ext": "json"},
+    {"key": "refresh_tokens", "label": "纯 refresh_token 清单（每行一条）", "group": "tokens", "ext": "txt"},
+    {"key": "access_tokens", "label": "纯 access_token 清单（每行一条）", "group": "tokens", "ext": "txt"},
+    {"key": "materials_txt", "label": "账号素材（邮箱----密码----2FA）", "group": "materials", "ext": "txt"},
+    {"key": "materials_csv", "label": "账号素材（Excel CSV，UTF-8 BOM）", "group": "materials", "ext": "csv"},
+    {"key": "rotate_txt", "label": "2FA 更换成功结果（邮箱----密码----新2FA）", "group": "materials", "ext": "txt"},
+    {"key": "rebind_txt", "label": "邮箱换绑成功结果（新邮箱----旧邮箱）", "group": "materials", "ext": "txt"},
+]
+
+
+def _utc_iso_sec(ts=None):
+    dt = datetime.fromtimestamp(ts, tz=timezone.utc) if ts else datetime.now(timezone.utc)
+    return dt.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _safe_name(text, default="account"):
+    s = re.sub(r"[^A-Za-z0-9._@-]+", "_", str(text or "")).strip("._")
+    return s or default
+
+
+def _token_fields(item):
+    """整理 Cockpit 导出结果为统一字段，缺失字段尽量从 JWT 中补全。"""
+    item = item or {}
+    idt = str(item.get("id_token") or "")
+    at = str(item.get("access_token") or "")
+    rt = str(item.get("refresh_token") or "")
+    at_claims = _jwt_payload(at)
+    id_claims = _jwt_payload(idt)
+    claims = id_claims or at_claims
+    at_auth = at_claims.get("https://api.openai.com/auth") if isinstance(at_claims.get("https://api.openai.com/auth"), dict) else {}
+    id_auth = id_claims.get("https://api.openai.com/auth") if isinstance(id_claims.get("https://api.openai.com/auth"), dict) else {}
+    account_id = str(item.get("account_id") or at_auth.get("chatgpt_account_id") or id_auth.get("chatgpt_account_id") or "")
+    email = str(item.get("_email") or item.get("email") or claims.get("email") or at_claims.get("email") or "")
+    user_id = str(at_auth.get("chatgpt_user_id") or id_auth.get("chatgpt_user_id") or claims.get("sub") or "")
+    org_id = str(at_auth.get("organization_id") or id_auth.get("organization_id") or "")
+    plan = str(at_auth.get("chatgpt_plan_type") or id_auth.get("chatgpt_plan_type") or claims.get("chatgpt_plan_type") or "").lower()
+    exp = at_claims.get("exp") or id_claims.get("exp") or 0
+    exp_iso = _utc_iso_sec(exp) if isinstance(exp, (int, float)) and exp > 0 else ""
+    last_refresh = str(item.get("last_refresh") or _utc_iso_sec())
+    return {
+        "id_token": idt, "access_token": at, "refresh_token": rt,
+        "account_id": account_id, "email": email, "user_id": user_id, "org_id": org_id,
+        "plan": plan, "expired": exp_iso, "last_refresh": last_refresh,
+        "password": str(item.get("_password") or ""), "totp": str(item.get("_totp") or ""),
+    }
+
+
+def _json_text(obj):
+    return json.dumps(obj, ensure_ascii=False, indent=2) + "\n"
+
+
+def _zip_bundle(files, zipname):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, text in files:
+            zf.writestr(name, text)
+    return {"filename": zipname, "base64": base64.b64encode(buf.getvalue()).decode("ascii"), "mime": "application/zip"}
+
+
+def build_export_bundle(format_key, token_items, rotate_tasks=None, rebind_tasks=None):
+    """根据格式生成导出内容；返回 {filename, text, mime} 或 ZIP 的 {filename, base64, mime}。"""
+    rotate_tasks = rotate_tasks or []
+    rebind_tasks = rebind_tasks or []
+    token_items = token_items or []
+    key = str(format_key or "").strip()
+    valid = {f["key"] for f in EXPORT_FORMATS}
+    if key not in valid:
+        raise ValueError(f"不支持的导出格式: {key}")
+    fields = [_token_fields(x) for x in token_items]
+
+    if key in ("materials_txt", "materials_csv"):
+        if not fields:
+            raise ValueError("还没有 Cockpit 导出成功的账号可作为素材来源")
+        if key == "materials_txt":
+            lines = [f"{f['email']}----{f['password']}----{f['totp']}" for f in fields]
+            return {"filename": "账号素材.txt", "text": "\n".join(lines) + "\n", "mime": "text/plain;charset=utf-8"}
+        sio = io.StringIO()
+        w = csv.writer(sio, lineterminator="\r\n")
+        w.writerow(["邮箱", "密码", "2FA密钥", "account_id"])
+        for f in fields:
+            w.writerow([f["email"], f["password"], f["totp"], f["account_id"]])
+        return {"filename": "账号素材.csv", "text": "\ufeff" + sio.getvalue(), "mime": "text/csv;charset=utf-8"}
+
+    if key == "rotate_txt":
+        rows = [t for t in rotate_tasks if t.get("status") == "success" and t.get("new_secret")]
+        if not rows:
+            raise ValueError("还没有 2FA 更换成功的任务")
+        lines = [f"{t.get('email', '')}----{t.get('password', '')}----{t.get('new_secret', '')}" for t in rows]
+        return {"filename": "2FA更换成功.txt", "text": "\n".join(lines) + "\n", "mime": "text/plain;charset=utf-8"}
+
+    if key == "rebind_txt":
+        rows = [t for t in rebind_tasks if t.get("status") == "success"]
+        if not rows:
+            raise ValueError("还没有邮箱换绑成功的任务")
+        lines = [f"{t.get('new_email', '')}----{t.get('old_email', '')}" for t in rows]
+        return {"filename": "换绑成功结果.txt", "text": "\n".join(lines) + "\n", "mime": "text/plain;charset=utf-8"}
+
+    # 以下格式均依赖 Cockpit 导出成功的令牌
+    if not fields:
+        raise ValueError("还没有 Cockpit 导出成功的账号，请先在「Cockpit 导出」页签完成授权")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+
+    if key == "cockpit":
+        items = []
+        for f in fields:
+            entry = {
+                "type": "codex", "id_token": f["id_token"], "access_token": f["access_token"],
+                "refresh_token": f["refresh_token"], "account_id": f["account_id"],
+                "last_refresh": f["last_refresh"], "email": f["email"],
+            }
+            if f["expired"]:
+                entry["expired"] = f["expired"]
+            entry["tags"] = []
+            entry["account_name"] = f["email"]
+            entry["account_structure"] = "workspace" if f["plan"] in ("team", "business", "enterprise", "edu", "education") else "personal"
+            entry["group"] = ""
+            items.append(entry)
+        doc = items[0] if len(items) == 1 else items
+        return {"filename": f"cockpit-accounts-{stamp}.json", "text": _json_text(doc), "mime": "application/json"}
+
+    if key in ("auth_json", "cpa_dir"):
+        files = []
+        for f in fields:
+            name = _safe_name(f["email"], "account")
+            if key == "auth_json":
+                root = {
+                    "OPENAI_API_KEY": None,
+                    "auth_mode": "chatgpt" if (f["id_token"] and f["refresh_token"]) else "access_token_only",
+                    "last_refresh": f["last_refresh"],
+                }
+                if f["email"]:
+                    root["email"] = f["email"]
+                if f["plan"]:
+                    root["plan"] = f["plan"]
+                root["tokens"] = {
+                    "id_token": f["id_token"], "access_token": f["access_token"],
+                    "refresh_token": f["refresh_token"], "account_id": f["account_id"],
+                }
+                files.append((name + ".json", _json_text(root)))
+            else:
+                entry = {
+                    "type": "codex", "id_token": f["id_token"], "access_token": f["access_token"],
+                    "refresh_token": f["refresh_token"], "account_id": f["account_id"],
+                    "last_refresh": f["last_refresh"], "email": f["email"], "expired": f["expired"],
+                }
+                if f["plan"]:
+                    entry["plan_type"] = f["plan"]
+                files.append((name + ".json", _json_text(entry)))
+        if len(files) == 1:
+            return {"filename": files[0][0], "text": files[0][1], "mime": "application/json"}
+        return _zip_bundle(files, f"{'auth-json' if key == 'auth_json' else 'cpa-dir'}-{stamp}.zip")
+
+    if key == "sub2api":
+        accounts = []
+        for f in fields:
+            creds = {"access_token": f["access_token"]}
+            if f["expired"]:
+                creds["expires_at"] = f["expired"]
+            if f["refresh_token"]:
+                creds["refresh_token"] = f["refresh_token"]
+                creds["client_id"] = SUB2API_CLIENT_ID
+            if f["id_token"]:
+                creds["id_token"] = f["id_token"]
+            if f["email"]:
+                creds["email"] = f["email"]
+            if f["account_id"]:
+                creds["chatgpt_account_id"] = f["account_id"]
+            if f["user_id"]:
+                creds["chatgpt_user_id"] = f["user_id"]
+            if f["org_id"]:
+                creds["organization_id"] = f["org_id"]
+            if f["plan"]:
+                creds["plan_type"] = f["plan"]
+            entry = {
+                "name": f["email"] or "codex_account", "platform": "openai", "type": "oauth",
+                "credentials": creds, "concurrency": 3, "priority": 50,
+            }
+            if not f["refresh_token"]:
+                # 无 refresh_token 时按 sub2api 规范附带自动暂停
+                exp_claims = _jwt_payload(f["access_token"])
+                if isinstance(exp_claims.get("exp"), (int, float)):
+                    entry["expires_at"] = int(exp_claims["exp"])
+                entry["auto_pause_on_expired"] = True
+            accounts.append(entry)
+        wrapper = {
+            "type": "sub2api-data", "version": 1, "exported_at": _utc_iso_sec(),
+            "proxies": [], "accounts": accounts,
+        }
+        return {"filename": f"sub2api-accounts-{stamp}.json", "text": _json_text(wrapper), "mime": "application/json"}
+
+    if key == "cpa_json":
+        items = []
+        for f in fields:
+            entry = {
+                "type": "codex", "id_token": f["id_token"], "access_token": f["access_token"],
+                "refresh_token": f["refresh_token"], "account_id": f["account_id"],
+                "last_refresh": f["last_refresh"], "email": f["email"], "expired": f["expired"],
+            }
+            if f["plan"]:
+                entry["plan_type"] = f["plan"]
+            items.append(entry)
+        doc = items[0] if len(items) == 1 else items
+        return {"filename": f"cpa-accounts-{stamp}.json", "text": _json_text(doc), "mime": "application/json"}
+
+    if key == "cpa_jsonl":
+        lines = []
+        for f in fields:
+            entry = {
+                "type": "codex", "id_token": f["id_token"], "access_token": f["access_token"],
+                "refresh_token": f["refresh_token"], "account_id": f["account_id"],
+                "last_refresh": f["last_refresh"], "email": f["email"], "expired": f["expired"],
+            }
+            if f["plan"]:
+                entry["plan_type"] = f["plan"]
+            lines.append(json.dumps(entry, ensure_ascii=False, separators=(",", ":")))
+        return {"filename": f"cpa-accounts-{stamp}.jsonl", "text": "\n".join(lines) + "\n", "mime": "application/x-ndjson"}
+
+    if key == "session_json":
+        items = [{
+            "user": {"email": f["email"]}, "account": {"id": f["account_id"]},
+            "accessToken": f["access_token"], "authProvider": "openai",
+        } for f in fields if f["access_token"]]
+        if not items:
+            raise ValueError("所选账号没有 access_token")
+        doc = items[0] if len(items) == 1 else items
+        return {"filename": f"session-accounts-{stamp}.json", "text": _json_text(doc), "mime": "application/json"}
+
+    if key == "pat_json":
+        items = [{"personal_access_token": f["access_token"], "account_id": f["account_id"]} for f in fields if f["access_token"]]
+        if not items:
+            raise ValueError("所选账号没有 access_token")
+        doc = items[0] if len(items) == 1 else items
+        return {"filename": f"pat-accounts-{stamp}.json", "text": _json_text(doc), "mime": "application/json"}
+
+    if key == "refresh_tokens":
+        lines = [f["refresh_token"] for f in fields if f["refresh_token"]]
+        if not lines:
+            raise ValueError("所选账号没有 refresh_token")
+        return {"filename": f"refresh-tokens-{stamp}.txt", "text": "\n".join(lines) + "\n", "mime": "text/plain;charset=utf-8"}
+
+    if key == "access_tokens":
+        lines = [f["access_token"] for f in fields if f["access_token"]]
+        if not lines:
+            raise ValueError("所选账号没有 access_token")
+        return {"filename": f"access-tokens-{stamp}.txt", "text": "\n".join(lines) + "\n", "mime": "text/plain;charset=utf-8"}
+
+    raise ValueError(f"不支持的导出格式: {key}")
 
 
 # ---- HTTP Handler ----
@@ -1575,15 +2418,21 @@ class AppHandler(BaseHTTPRequestHandler):
             self._html((ROOT / "index.html").read_bytes())
             return
         if path == "/api/tasks":
-            self._json(200, {"tasks": self.manager.list_tasks()})
+            self._json(200, {"tasks": self.manager.list_tasks(), "circuit_open": self.manager.breaker.open})
             return
         if path == "/api/config":
             # 返回配置（不含敏感信息）
             proxy_url, proxy_source = resolve_proxy()
+            pool = proxy_pool_list()
             self._json(200, {
                 "proxy": CFG.get("proxy"),
-                "proxy_effective": proxy_url or "直连",
+                "proxy_effective": _mask_proxy_url(proxy_url) or "直连",
                 "proxy_source": proxy_source,
+                "proxy_pool": _masked_proxy_for_config()["proxy_pool"],
+                "pool_count": len(pool),
+                "delay_min_seconds": CFG.get("delay_min_seconds"),
+                "delay_max_seconds": CFG.get("delay_max_seconds"),
+                "circuit_breaker_limit": CFG.get("circuit_breaker_limit"),
                 "to_sub2_dir": CFG.get("to_sub2_dir"),
                 "rotate_dir": CFG.get("rotate_dir"),
                 "max_parallel": CFG.get("max_parallel"),
@@ -1598,7 +2447,7 @@ class AppHandler(BaseHTTPRequestHandler):
             self._json(200, {"text": "\n".join(lines) + ("\n" if lines else ""), "count": len(lines)})
             return
         if path == "/api/rotate/tasks":
-            self._json(200, {"tasks": self.rotate_manager.list_tasks()})
+            self._json(200, {"tasks": self.rotate_manager.list_tasks(), "circuit_open": self.rotate_manager.breaker.open})
             return
         if path == "/api/rotate/export":
             lines = []
@@ -1608,10 +2457,29 @@ class AppHandler(BaseHTTPRequestHandler):
             self._json(200, {"text": "\n".join(lines) + ("\n" if lines else ""), "count": len(lines)})
             return
         if path == "/api/cockpit/tasks":
-            self._json(200, {"tasks": self.cockpit_manager.list_tasks()})
+            self._json(200, {"tasks": self.cockpit_manager.list_tasks(), "circuit_open": self.cockpit_manager.breaker.open})
             return
         if path == "/api/logout/tasks":
-            self._json(200, {"tasks": self.logout_manager.list_tasks()})
+            self._json(200, {"tasks": self.logout_manager.list_tasks(), "circuit_open": self.logout_manager.breaker.open})
+            return
+        if path == "/api/doctor":
+            from urllib.parse import parse_qs
+            qs = parse_qs(parsed.query)
+            egress = (qs.get("egress") or ["1"])[0].lower() not in ("0", "false", "no")
+            self._json(200, build_doctor_report(include_egress=egress))
+            return
+        if path == "/api/export/center/sources":
+            token_items = self.cockpit_manager.token_accounts()
+            rotate_tasks = self.rotate_manager.list_tasks()
+            rebind_tasks = self.manager.list_tasks()
+            self._json(200, {
+                "formats": EXPORT_FORMATS,
+                "counts": {
+                    "tokens": len(token_items),
+                    "rotate": sum(1 for t in rotate_tasks if t.get("status") == "success"),
+                    "rebind": sum(1 for t in rebind_tasks if t.get("status") == "success"),
+                },
+            })
             return
         if path == "/api/cockpit/export":
             from urllib.parse import parse_qs
@@ -1628,6 +2496,77 @@ class AppHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
+
+        # 运行时设置（代理 / 代理池 / 随机间隔 / 熔断阈值），持久化到 config.json
+        if path == "/api/settings":
+            try:
+                payload = json.loads(self._read_body().decode("utf-8") or "{}")
+            except Exception:
+                self._json(400, {"error": "JSON 解析失败"})
+                return
+            if not isinstance(payload, dict):
+                self._json(400, {"error": "请求体格式错误"})
+                return
+            try:
+                updates, saved = apply_settings(payload, persist=True)
+            except Exception as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            proxy_url, proxy_source = resolve_proxy(force=True)
+            self._json(200, {
+                "ok": True, "saved": saved, "updated": updates,
+                "proxy_effective": _mask_proxy_url(proxy_url) or "直连",
+                "proxy_source": proxy_source,
+                "pool_count": len(proxy_pool_list()),
+            })
+            return
+
+        # 检测代理出口 IP / 地区 / 运营商 / 延迟
+        if path == "/api/proxy/check":
+            try:
+                payload = json.loads(self._read_body().decode("utf-8") or "{}")
+            except Exception:
+                payload = {}
+            raw = str((payload or {}).get("proxy") or "").strip()
+            if raw:
+                low = raw.lower()
+                if low in _AUTO_PROXY_VALUES:
+                    url, _ = resolve_proxy()
+                elif low in _DIRECT_PROXY_VALUES:
+                    url = ""
+                else:
+                    url = _normalize_proxy_url(raw)
+            else:
+                url = current_proxy()
+            self._json(200, check_egress(proxy_url=url, timeout=12))
+            return
+
+        # 导出中心：生成指定格式的导出内容
+        if path == "/api/export/center":
+            try:
+                payload = json.loads(self._read_body().decode("utf-8") or "{}")
+            except Exception:
+                self._json(400, {"error": "JSON 解析失败"})
+                return
+            fmt = str((payload or {}).get("format") or "").strip()
+            if not fmt:
+                self._json(400, {"error": "缺少 format 参数"})
+                return
+            try:
+                data = build_export_bundle(
+                    fmt,
+                    self.cockpit_manager.token_accounts(),
+                    rotate_tasks=self.rotate_manager.list_tasks(),
+                    rebind_tasks=self.manager.list_tasks(),
+                )
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            except Exception as exc:
+                self._json(500, {"error": f"导出失败: {exc}"})
+                return
+            self._json(200, data)
+            return
 
         # 换邮箱：单个提交
         if path == "/api/submit":

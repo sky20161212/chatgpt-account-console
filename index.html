@@ -242,11 +242,13 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
 .tab:hover{background:#e9edf9;color:#243660}
 .tab.active{background:#e1e6ff;color:#354ac6;font-weight:650}
 .tab .ico,.card h2 .ico{display:block;width:20px;height:20px;flex:none;background:currentColor;mask:var(--glyph) center center/contain no-repeat;font-size:0}
-.tab:nth-child(1),#panel-rebind{--glyph:var(--mail);--heading:"邮箱换绑"}
-.tab:nth-child(2),#panel-rotate{--glyph:var(--mfa);--heading:"2FA 更换"}
-.tab:nth-child(3),#panel-cockpit{--glyph:var(--export);--heading:"Cockpit 导出"}
-.tab:nth-child(4),#panel-logout{--glyph:var(--export);--heading:"退出所有登录"}
-.tab:nth-child(5),#panel-config{--glyph:var(--config);--heading:"本地配置"}
+.tab[data-tab="rebind"],#panel-rebind{--glyph:var(--mail);--heading:"邮箱换绑"}
+.tab[data-tab="rotate"],#panel-rotate{--glyph:var(--mfa);--heading:"2FA 更换"}
+.tab[data-tab="cockpit"],#panel-cockpit{--glyph:var(--export);--heading:"Cockpit 导出"}
+.tab[data-tab="logout"],#panel-logout{--glyph:var(--export);--heading:"退出所有登录"}
+.tab[data-tab="doctor"],#panel-doctor{--glyph:var(--mfa);--heading:"环境自检"}
+.tab[data-tab="export"],#panel-export{--glyph:var(--sheet);--heading:"导出中心"}
+.tab[data-tab="config"],#panel-config{--glyph:var(--config);--heading:"本地配置"}
 .tab:last-child{margin-top:23px;position:relative}
 .tab:last-child:before{content:"";position:absolute;top:-16px;left:11px;right:11px;height:1px;background:#dfe4f0}
 .tab:last-child:after{content:""}
@@ -394,6 +396,50 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
 }
 @media(prefers-reduced-motion:reduce){*,*:after,*:before{animation:none!important;transition:none!important}}
 
+/* ===== 代理池 / 防风控 / 环境自检 / 导出中心 新增样式 ===== */
+.field select{width:100%;min-height:42px;padding:9px 12px;border:1px solid var(--field);border-radius:8px;background:#fff;color:var(--text);font:400 14px/1.55 var(--ui);outline:none;transition:border-color .16s,box-shadow .16s}
+.field select:hover{border-color:#aab5cd}
+.field select:focus{border-color:#677ae8;box-shadow:0 0 0 3px #485ad615}
+.form-grid.single{grid-template-columns:minmax(0,1fr)}
+.tabs{max-height:calc(100vh - 118px);overflow-y:auto;scrollbar-width:none}
+.tabs::-webkit-scrollbar{display:none}
+#panel-doctor.active,#panel-export.active{display:block}
+#panel-doctor.active .card,#panel-export.active .card{margin-bottom:18px}
+#panel-doctor .card{margin-top:0}
+#panel-export .card{margin-top:0}
+#panel-doctor.active:before,#panel-export.active:before{margin-bottom:22px}
+.doctor-summary{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0 14px;font-size:13.5px;color:#596781}
+.doctor-summary .badge{font-size:12.5px}
+.doctor-list{display:flex;flex-direction:column}
+.doctor-item{display:flex;align-items:flex-start;gap:12px;padding:13px 0;border-bottom:1px solid var(--line)}
+.doctor-item:last-child{border-bottom:none}
+.doctor-item .dot{width:9px;height:9px;border-radius:50%;flex:none;margin-top:6px;background:var(--dim)}
+.doctor-item.ok .dot{background:#18a37f}
+.doctor-item.warn .dot{background:#d38b1d}
+.doctor-item.error .dot{background:#d0454d}
+.doctor-item .body{flex:1;min-width:0}
+.doctor-item .name{font:600 14px/1.55 var(--ui);color:#1c2843}
+.doctor-item .detail{font:400 12.5px/1.65 var(--ui);color:#596781;margin-top:2px;overflow-wrap:anywhere}
+.doctor-item .hint{font:400 12.5px/1.65 var(--ui);color:#986014;margin-top:3px;overflow-wrap:anywhere}
+.doctor-item .state{flex:none;font:600 12px/1.5 var(--ui);padding:3px 10px;border-radius:20px;white-space:nowrap}
+.doctor-item.ok .state{background:#dcf6ed;color:#0f7866}
+.doctor-item.warn .state{background:#fff3df;color:#986014}
+.doctor-item.error .state{background:#ffebec;color:#bb424a}
+.egress-result{margin-top:12px;padding:12px 14px;border:1px solid var(--line);border-radius:9px;background:#fafbff;font:400 13px/1.7 var(--ui);color:#33405b;overflow-wrap:anywhere}
+.egress-result:empty{display:none}
+.egress-result.warn{border-color:#f0d3a0;background:#fffaf0;color:#7a5210}
+.egress-result.err{border-color:#f3c3c6;background:#fff6f6;color:#9a333a}
+.egress-result b{font-weight:600}
+.export-note{font:400 12.5px/1.7 var(--ui);color:#596781;margin-top:12px}
+.export-note code{font-family:var(--mono);font-size:12px;color:#465679}
+.export-list{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 26px;margin-top:4px}
+@media(max-width:700px){.export-list{grid-template-columns:minmax(0,1fr)}}
+.export-list .row{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);font-size:13px;color:#49566f}
+.export-list .row b{color:#1c2843;font-weight:600;white-space:nowrap}
+.setting-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px 14px}
+.setting-grid .field.full{grid-column:1/-1}
+@media(max-width:1100px){.setting-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:700px){.setting-grid{grid-template-columns:minmax(0,1fr)}}
 </style>
 </head>
 <body>
@@ -402,7 +448,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
     <div class="logo">GPT</div>
     <div>
       <h1>ChatGPT 账号运维台</h1>
-      <div class="sub">邮箱换绑 · 2FA 更换 · Cockpit 导出 · 退出所有登录</div>
+      <div class="sub">邮箱换绑 · 2FA 更换 · Cockpit 导出 · 退出所有登录 · 环境自检 · 导出中心</div>
     </div>
     <div class="env">
       <span class="pill">最大并行 <b>5</b></span>
@@ -422,6 +468,12 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
     </div>
     <div class="tab" data-tab="logout">
       <span class="ico">🚪</span> 退出所有登录
+    </div>
+    <div class="tab" data-tab="doctor">
+      <span class="ico">🩺</span> 环境自检
+    </div>
+    <div class="tab" data-tab="export">
+      <span class="ico">📦</span> 导出中心
     </div>
     <div class="tab" data-tab="config">
       <span class="ico">⚙️</span> 配置
@@ -672,6 +724,61 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
     </div>
   </div>
 
+  <!-- ============ 环境自检 ============ -->
+  <div class="panel" id="panel-doctor">
+    <div class="card">
+      <h2><span class="ico">🩺</span>运行环境自检</h2>
+      <div class="desc">一键检查 Python / Node 依赖、协议脚本、配置文件、代理出口连通性与代理池状态；检测到问题时给出修复建议</div>
+      <div class="doctor-summary" id="doctorSummary"><span class="badge running">检测中…</span> 正在检查运行环境，请稍候</div>
+      <div class="doctor-list" id="doctorList"></div>
+      <div class="actions">
+        <button class="btn" id="doctorRefreshBtn">重新检测</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 导出中心 ============ -->
+  <div class="panel" id="panel-export">
+    <div class="card">
+      <h2><span class="ico">📦</span>授权文件导出（基于 Cockpit 导出成功账号）</h2>
+      <div class="desc">把「Cockpit 导出」页签里授权成功的账号转换成其他工具可直接导入的格式；导出内容含登录令牌，请妥善保管</div>
+      <div class="form-grid single">
+        <div class="field">
+          <label>导出格式</label>
+          <select id="exFormat"></select>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="exGenerateBtn">生成并下载</button>
+        <span class="copy-btn" style="border:none;background:none;cursor:default;" id="exSourceInfo">可用账号：0</span>
+      </div>
+      <p class="feedback" id="exFeedback"></p>
+      <div class="export-note">支持 Cockpit Tools、Codex 官方 <code>auth.json</code>（多账号 ZIP）、Sub2API v1 导入包、CPA / CLIProxyAPI（JSON / JSONL / 分账号 ZIP）、Session JSON、PAT JSON、纯 refresh_token / access_token 清单。</div>
+    </div>
+
+    <div class="card">
+      <h2><span class="ico">📦</span>素材与任务结果导出</h2>
+      <div class="desc">导出各页签已成功任务的素材与结果，可直接用于备份或重新导入其他页签</div>
+      <div class="form-grid single">
+        <div class="field">
+          <label>导出内容</label>
+          <select id="exMatFormat"></select>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="exMatBtn">生成并下载</button>
+        <span class="copy-btn" style="border:none;background:none;cursor:default;" id="exMatInfo">可用来源：0</span>
+      </div>
+      <p class="feedback" id="exMatFeedback"></p>
+    </div>
+
+    <div class="card">
+      <h2><span class="ico">📦</span>当前可导出数据概览</h2>
+      <div class="desc">各类型成功任务数量，导出前可先确认数据来源</div>
+      <div class="export-list" id="exCounts"></div>
+    </div>
+  </div>
+
   <!-- ============ 配置 ============ -->
   <div class="panel" id="panel-config">
     <div class="card">
@@ -683,6 +790,39 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
       <div class="fmt-hint" style="margin-top:14px;">
         迁移到新电脑时：修改项目根目录的 <b>config.json</b>，把 <b>to_sub2_dir</b>、<b>rotate_dir</b>、<b>rebind_script</b> 改成新电脑的实际路径即可。<b>proxy</b> 默认 <b>auto</b>：自动依次读取环境变量、系统代理或本机常见代理端口；也可填 <b>socks5h://127.0.0.1:7897</b> 等固定地址，或填 <b>direct</b> 强制直连。
       </div>
+    </div>
+
+    <div class="card">
+      <h2><span class="ico">⚙️</span>代理池与防风控设置</h2>
+      <div class="desc">保存后立即生效并写回 config.json；代理池按任务提交顺序轮询，随机间隔仅在多任务同时排队/运行时生效</div>
+      <div class="setting-grid">
+        <div class="field full">
+          <label>代理模式 / 地址（auto / socks5h://… / http://… / direct）</label>
+          <input id="cfgProxy" type="text" placeholder="auto" autocomplete="off">
+        </div>
+        <div class="field full">
+          <label>代理池（每行一个：host:port:user:pass 或 socks5h://… / http://…，留空不使用）</label>
+          <textarea id="cfgProxyPool" style="min-height:92px;" placeholder="127.0.0.1:7897&#10;host:port:user:pass&#10;socks5h://user:pass@host:port" autocomplete="off"></textarea>
+        </div>
+        <div class="field">
+          <label>随机间隔最小（秒，0~60）</label>
+          <input id="cfgDelayMin" type="number" min="0" max="60" step="0.5" placeholder="3">
+        </div>
+        <div class="field">
+          <label>随机间隔最大（秒，0~120）</label>
+          <input id="cfgDelayMax" type="number" min="0" max="120" step="0.5" placeholder="8">
+        </div>
+        <div class="field">
+          <label>连续风控熔断阈值（0 关闭，1~20）</label>
+          <input id="cfgCircuit" type="number" min="0" max="20" step="1" placeholder="2">
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="cfgSaveBtn">保存设置</button>
+        <button class="btn ghost" id="cfgCheckBtn">检测当前出口</button>
+      </div>
+      <p class="feedback" id="cfgFeedback"></p>
+      <div class="egress-result" id="cfgEgress"></div>
     </div>
   </div>
 </div>
@@ -698,6 +838,9 @@ document.querySelectorAll('.tab').forEach(tab => {
     document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
     tab.classList.add('active');
     $('panel-' + tab.dataset.tab).classList.add('active');
+    if (tab.dataset.tab === 'doctor') refreshDoctor();
+    if (tab.dataset.tab === 'export') refreshExportSources();
+    if (tab.dataset.tab === 'config') refreshConfig();
   });
 });
 
@@ -726,6 +869,17 @@ async function readLines(file) {
 }
 async function download(text, name) {
   const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function downloadBase64(b64, mime, name) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const blob = new Blob([bytes], { type: mime || 'application/octet-stream' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = name;
@@ -1296,13 +1450,29 @@ function toggleMailMode() {
 }
 document.querySelectorAll('input[name="mail_mode"]').forEach(r => r.addEventListener('change', toggleMailMode));
 
-/* ---------- 配置面板 ---------- */
+/* ---------- 配置面板与代理池 / 防风控设置 ---------- */
+let cfgDirty = false;
+function fillConfigForm(c) {
+  if (cfgDirty) return;
+  $('cfgProxy').value = c.proxy || 'auto';
+  $('cfgProxyPool').value = c.proxy_pool || '';
+  $('cfgDelayMin').value = (c.delay_min_seconds ?? 0);
+  $('cfgDelayMax').value = (c.delay_max_seconds ?? 0);
+  $('cfgCircuit').value = (c.circuit_breaker_limit ?? 0);
+}
+['cfgProxy', 'cfgProxyPool', 'cfgDelayMin', 'cfgDelayMax', 'cfgCircuit'].forEach(id => {
+  const el = $(id);
+  if (el) el.addEventListener('input', () => { cfgDirty = true; });
+});
+
 async function refreshConfig() {
   try {
     const r = await fetch('/api/config');
     const c = await r.json();
+    const poolNote = c.pool_count ? `（代理池 ${c.pool_count} 个）` : '';
     const items = [
-      ['代理 (proxy)', (c.proxy || '') + (c.proxy_effective ? (String(c.proxy).toLowerCase() === 'auto' || !c.proxy ? ` → ${c.proxy_effective}（${c.proxy_source || ''}）` : '') : '') || '直连'],
+      ['代理 (proxy)', ((c.proxy || '') + (c.proxy_effective ? (String(c.proxy).toLowerCase() === 'auto' || !c.proxy ? ` → ${c.proxy_effective}（${c.proxy_source || ''}）` : '') : '') || '直连') + poolNote],
+      ['随机间隔 / 熔断', `${c.delay_min_seconds ?? 0}~${c.delay_max_seconds ?? 0} 秒 / 连续 ${c.circuit_breaker_limit ?? 0} 次风控熔断${Number(c.circuit_breaker_limit ?? 0) === 0 ? '（关闭）' : ''}`],
       ['toSub2 目录', c.to_sub2_dir || ''],
       ['2FA 脚本目录', c.rotate_dir || ''],
       ['最大并行', c.max_parallel || ''],
@@ -1311,13 +1481,146 @@ async function refreshConfig() {
     $('configList').innerHTML = items.map(([k, v]) =>
       `<div class="config-item"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`
     ).join('');
+    fillConfigForm(c);
   } catch (e) {}
 }
+
+$('cfgSaveBtn').addEventListener('click', async () => {
+  const fb = $('cfgFeedback');
+  fb.className = 'feedback';
+  const minV = parseFloat($('cfgDelayMin').value || '0');
+  const maxV = parseFloat($('cfgDelayMax').value || '0');
+  const cbV = parseInt($('cfgCircuit').value || '0', 10);
+  if (!(minV >= 0) || !(maxV >= 0)) { fb.textContent = '随机间隔必须是不小于 0 的数字'; fb.classList.add('error'); return; }
+  if (maxV < minV) { fb.textContent = '随机间隔最大值不能小于最小值'; fb.classList.add('error'); return; }
+  const payload = {
+    proxy: $('cfgProxy').value.trim() || 'auto',
+    proxy_pool: $('cfgProxyPool').value,
+    delay_min_seconds: minV,
+    delay_max_seconds: maxV,
+    circuit_breaker_limit: isNaN(cbV) ? 0 : cbV,
+  };
+  const btn = $('cfgSaveBtn'); btn.disabled = true;
+  fb.textContent = '保存中...'; fb.classList.remove('error');
+  try {
+    const r = await fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    const data = await r.json();
+    if (!r.ok) { fb.textContent = data.error || '保存失败'; fb.classList.add('error'); return; }
+    cfgDirty = false;
+    fb.textContent = `设置已保存${data.saved ? '并写入 config.json' : '（仅本次运行生效）'}；当前代理：${data.proxy_effective || '直连'}${data.pool_count ? '，代理池 ' + data.pool_count + ' 个' : ''}`;
+    fb.classList.add('ok');
+    refreshConfig();
+  } catch (e) { fb.textContent = '保存请求失败'; fb.classList.add('error'); }
+  finally { btn.disabled = false; }
+});
+
+$('cfgCheckBtn').addEventListener('click', async () => {
+  const box = $('cfgEgress');
+  box.className = 'egress-result';
+  box.textContent = '正在检测出口 IP 与地区（最长约 12 秒）…';
+  const btn = $('cfgCheckBtn'); btn.disabled = true;
+  try {
+    const r = await fetch('/api/proxy/check', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ proxy: $('cfgProxy').value.trim() || 'auto' }),
+    });
+    const d = await r.json();
+    if (d.ok) {
+      const loc = [d.country, d.region, d.city].filter(Boolean).join(' ');
+      box.innerHTML = `<b>出口正常</b> · ${esc(d.ip)} · ${esc(loc || '未知地区')} · ${esc(d.org || '未知运营商')} · ${esc(String(d.latency_ms))} ms<br>代理：${esc(d.proxy || '直连')}` +
+        (d.warning ? `<br>⚠️ ${esc(d.warning)}` : '') +
+        (d.suggested_locale ? `<br>建议指纹地区：${esc(d.suggested_locale)}` : '');
+      if (d.warning) box.classList.add('warn');
+    } else {
+      box.innerHTML = `<b>出口检测失败</b>：${esc(d.error || '未知错误')}<br>代理：${esc(d.proxy || '直连')}`;
+      box.classList.add('err');
+    }
+  } catch (e) {
+    box.innerHTML = '<b>出口检测请求失败</b>：无法连接本地服务';
+    box.classList.add('err');
+  } finally { btn.disabled = false; }
+});
+
+/* ---------- 环境自检 ---------- */
+const DOC_STATUS = { ok: '正常', warn: '警告', error: '异常' };
+async function refreshDoctor() {
+  const summary = $('doctorSummary'), list = $('doctorList');
+  summary.innerHTML = '<span class="badge running">检测中…</span> 正在检查运行环境（含出口连通性），请稍候';
+  list.innerHTML = '';
+  const btn = $('doctorRefreshBtn'); btn.disabled = true;
+  try {
+    const r = await fetch('/api/doctor');
+    const d = await r.json();
+    const cls = d.overall === 'ok' ? 'success' : (d.overall === 'warn' ? 'awaiting_code' : 'failed');
+    const label = d.overall === 'ok' ? '环境正常' : (d.overall === 'warn' ? '有警告' : '存在异常');
+    const when = d.checked_at ? new Date(d.checked_at).toLocaleString() : '';
+    summary.innerHTML = `<span class="badge ${cls}">${label}</span> 正常 ${d.ok ?? 0} 项 · 警告 ${d.warn ?? 0} 项 · 异常 ${d.error ?? 0} 项 <span style="color:#69758c;font-size:12.5px;">${esc(when)}</span>`;
+    list.innerHTML = (d.checks || []).map(c => `
+      <div class="doctor-item ${esc(c.status)}">
+        <span class="dot"></span>
+        <div class="body">
+          <div class="name">${esc(c.name)}</div>
+          <div class="detail">${esc(c.detail || '')}</div>
+          ${c.hint ? `<div class="hint">建议：${esc(c.hint)}</div>` : ''}
+        </div>
+        <span class="state">${DOC_STATUS[c.status] || esc(c.status)}</span>
+      </div>`).join('');
+  } catch (e) {
+    summary.innerHTML = '<span class="badge failed">检测失败</span> 无法连接本地服务';
+  } finally { btn.disabled = false; }
+}
+$('doctorRefreshBtn').addEventListener('click', refreshDoctor);
+
+/* ---------- 导出中心 ---------- */
+let exportFormatsLoaded = false;
+async function refreshExportSources() {
+  try {
+    const r = await fetch('/api/export/center/sources');
+    const d = await r.json();
+    const formats = d.formats || [];
+    if (!exportFormatsLoaded) {
+      const tokensFmt = formats.filter(f => f.group === 'tokens');
+      const matFmt = formats.filter(f => f.group === 'materials');
+      $('exFormat').innerHTML = tokensFmt.map(f => `<option value="${esc(f.key)}">${esc(f.label)}</option>`).join('');
+      $('exMatFormat').innerHTML = matFmt.map(f => `<option value="${esc(f.key)}">${esc(f.label)}</option>`).join('');
+      exportFormatsLoaded = true;
+    }
+    const c = d.counts || {};
+    $('exSourceInfo').textContent = `可用账号：${c.tokens || 0}`;
+    $('exMatInfo').textContent = `换绑成功：${c.rebind || 0} · 2FA 成功：${c.rotate || 0} · Cockpit 素材：${c.tokens || 0}`;
+    $('exCounts').innerHTML = `
+      <div class="row"><span>Cockpit 导出成功账号（含完整令牌）</span><b>${c.tokens || 0}</b></div>
+      <div class="row"><span>2FA 更换成功任务</span><b>${c.rotate || 0}</b></div>
+      <div class="row"><span>邮箱换绑成功任务</span><b>${c.rebind || 0}</b></div>
+      <div class="row"><span>可导出格式</span><b>${formats.length} 种</b></div>`;
+  } catch (e) {}
+}
+async function runExport(format, fbId) {
+  const fb = $(fbId);
+  fb.className = 'feedback';
+  if (!format) { fb.textContent = '请选择导出格式'; fb.classList.add('error'); return; }
+  fb.textContent = '正在生成导出文件...'; fb.classList.remove('error');
+  try {
+    const r = await fetch('/api/export/center', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ format }),
+    });
+    const d = await r.json();
+    if (!r.ok) { fb.textContent = d.error || '导出失败'; fb.classList.add('error'); return; }
+    if (d.base64) downloadBase64(d.base64, d.mime, d.filename);
+    else await download(d.text || '', d.filename || 'export.txt');
+    fb.textContent = `已生成并开始下载：${d.filename}`;
+    fb.classList.add('ok');
+  } catch (e) { fb.textContent = '导出请求失败'; fb.classList.add('error'); }
+}
+$('exGenerateBtn').addEventListener('click', () => runExport($('exFormat').value, 'exFeedback'));
+$('exMatBtn').addEventListener('click', () => runExport($('exMatFormat').value, 'exMatFeedback'));
 
 /* ---------- 轮询 ---------- */
 async function refreshAll() { refreshRebind(); refreshRotate(); refreshCockpit(); refreshLogout(); refreshConfig(); }
 refreshAll();
 toggleMailMode();
+refreshExportSources();
 timer = setInterval(refreshAll, 2000);
 </script>
 </body>

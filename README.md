@@ -2,7 +2,7 @@
 
 # ChatGPT 账号运维台
 
-**纯本机运行的 ChatGPT 账号网页运维台：换绑邮箱 · 更换 2FA · 导出 Cockpit JSON · 退出所有登录**
+**纯本机运行的 ChatGPT 账号网页运维台：换绑邮箱 · 更换 2FA · 导出 Cockpit JSON · 退出所有登录 · 环境自检 · 多格式导出**
 
 [![License](https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)](#环境要求)
@@ -11,7 +11,7 @@
 [![Proxy](https://img.shields.io/badge/proxy-auto-10b981?style=flat-square)](#代理自动出站默认-proxy-auto)
 [![Local](https://img.shields.io/badge/仅本机-127.0.0.1%3A8000-6366f1?style=flat-square)](#安全与隐私)
 
-只监听 `127.0.0.1` · 无需数据库 · 无需登录 · 代理自动出站 · 四个页签各自排队并发
+只监听 `127.0.0.1` · 无需数据库 · 无需登录 · 代理池轮换 · 自动出站 · 防风控熔断 · 四个页签各自排队并发
 
 [核心功能](#核心功能) · [整体架构](#整体架构) · [快速开始](#快速开始) · [代理自动出站](#代理自动出站默认-proxy-auto) · [使用说明](#使用说明) · [常见问题](#常见问题)
 
@@ -34,12 +34,15 @@
 - **更换 2FA（TOTP）**：协议登录后 enroll 新的 TOTP 密钥，成功后输出新密钥。
 - **导出 Cockpit JSON**：走完 Codex OAuth，生成 Cockpit Tools 可直接导入的扁平 token JSON。
 - **退出所有登录**：调用 `/backend-api/accounts/logout_all` 撤销该账号在所有设备上的会话，并显示登出前活跃设备数。
+- **环境自检（Doctor）**：一键检查 Python / Node 依赖、协议脚本、配置文件、代理配置与出口连通性，给出逐项状态与修复建议。
+- **多格式导出中心**：把 Cockpit 授权成功的账号转换为 Cockpit Tools、Codex 官方 `auth.json`、Sub2API v1、CPA / CLIProxyAPI、Session JSON、PAT JSON、纯 RT / AT 清单等格式，并汇总各页签成功结果导出。
 
 设计取向是 **「零配置、纯本地、可批量」**：
 
 - **纯本地运行**：后端只用 Python 标准库提供 HTTP 服务，只绑定 `127.0.0.1`，不对外网开放，也不上传任何账号数据。
-- **自动代理出站**：`proxy` 默认 `auto`，自动跟随环境变量 / Windows 系统代理 / 本机 Clash 等常见代理端口，零配置即可用。
-- **四页签独立队列**：换绑、换 2FA、Cockpit 导出、退出登录各用各的任务队列，最大并行数可调，支持单条、批量粘贴、txt 导入与双文件配对导入。
+- **自动代理出站**：`proxy` 默认 `auto`，自动跟随环境变量 / Windows 系统代理 / 本机 Clash 等常见代理端口，零配置即可用；也可在配置页填入多行代理池按任务轮换。
+- **防风控保护**：多任务同时排队/运行时自动加入随机间隔，遇到 429 / Cloudflare / Turnstile 等风控信号连续达到阈值后自动熔断剩余任务。
+- **四页签独立队列**：换绑、换 2FA、Cockpit 导出、退出登录各用各的任务队列，最大并行数可调，支持单条、批量粘贴、txt 导入与双文件配对导入；另设环境自检与导出中心页签。
 - **自动接码与手动填码混合**：每个换绑任务可独立选择取码方式，失败信息中文化，结果支持复制与导出。
 
 > ⚠️ **仅用于你本人拥有或已获得明确授权的账号。** 请遵守 OpenAI 服务条款及当地法律法规，因使用不当造成的账号限制或损失由使用者自行承担。
@@ -61,6 +64,8 @@
   - [B. 更换 2FA](#b-更换-2fa)
   - [C. Cockpit JSON 导出](#c-cockpit-json-导出)
   - [D. 退出所有登录](#d-退出所有登录)
+  - [E. 环境自检](#e-环境自检)
+  - [F. 导出中心](#f-导出中心)
 - [常见问题](#常见问题)
 - [安全与隐私](#安全与隐私)
 - [开发与测试](#开发与测试)
@@ -78,6 +83,11 @@
 | **🚪 退出所有登录** | 协议登录后调用 `/backend-api/accounts/logout_all`，撤销该账号所有设备会话，并显示登出前活跃设备数；支持单条重试与全部失败重试 |
 | **⚙️ 配置驱动** | 代理、路径、端口、并行数、取码服务、轮询间隔都在 `config.json`；支持相对路径、`~` 与环境变量，换电脑只需改配置 |
 | **自动代理出站** | `proxy: "auto"` 自动检测可用出口：环境变量 → 系统代理 → 本机常见代理端口握手探测 → 直连，结果缓存 15 秒；也支持固定地址或强制直连 |
+| **代理池轮换 & 出口检测** | 配置页可填多行代理池（`host:port:user:pass` / `http://` / `socks5h://`），新任务按提交顺序轮询；支持「检测当前出口」显示出口 IP、地区、运营商与延迟，并提示受限地区 / 机房 ASN 风险 |
+| **随机间隔 & 风控熔断** | 多任务同时排队/运行时，后续任务开始前随机等待 `delay_min_seconds ~ delay_max_seconds` 秒；遇到 429 / Cloudflare / Turnstile / 人机验证等信号连续达到 `circuit_breaker_limit` 次后自动熔断，跳过剩余排队任务并给出中文提示 |
+| **环境自检 Doctor** | 一键检查 Python 版本与 `curl_cffi`、Node 版本、`node_modules` 依赖、toSub2 / 2FA / 退出登录脚本、配置文件、代理与出口连通性，逐项显示状态、详情与修复建议 |
+| **多格式导出中心** | 把 Cockpit 导出成功的账号转换为 Cockpit Tools、Codex 官方 `auth.json`、Sub2API v1 导入包、CPA / CLIProxyAPI（JSON / JSONL / 分账号 ZIP）、Session JSON、PAT JSON、纯 refresh_token / access_token 清单；并支持账号素材 TXT / CSV、2FA 更换结果、邮箱换绑结果的批量导出 |
+| **配置可视化** | 代理模式、代理池、随机间隔、熔断阈值可在「配置」页签直接修改并写回 `config.json`，保存后立即生效，无需重启 |
 | **任务与结果** | 每个页签独立队列与最大并行数；任务级状态、阶段日志与中文错误提示；成功后按页签复制或导出结果 |
 
 ---
@@ -86,7 +96,7 @@
 
 ```mermaid
 flowchart LR
-    UI["index.html<br/>单文件前端（四个任务页签 + 配置页）"]
+    UI["index.html<br/>单文件前端（四个任务页签 + 环境自检 + 导出中心 + 配置页）"]
     API["app.py<br/>Python 标准库 HTTP 服务 · 127.0.0.1:8000"]
     Q["任务队列<br/>Rebind / Rotate / Cockpit / Logout<br/>各自并发 + 最大并行数"]
     PROXY["自动代理检测<br/>env → 系统代理 → 本机端口探测 → 直连"]
@@ -136,8 +146,9 @@ chatgpt-account-console/
 │   ├── rotate-2fa/             # 2FA 更换脚本（vendored）
 │   └── gpt2fa/                 # 退出所有登录协议模块（vendored 自 gpt-2fa-porter / CodexPanel，MIT）
 ├── tests/
-│   └── test_proxy.py           # 代理自动检测离线单测（不访问网络）
-├── .github/workflows/ci.yml    # CI：语法检查 + 代理单测 + Node 脚本语法检查
+│   ├── test_proxy.py           # 代理自动检测离线单测（不访问网络）
+│   └── test_features.py        # 代理池 / 熔断 / 环境自检 / 导出中心离线单测
+├── .github/workflows/ci.yml    # CI：语法检查 + 离线单测 + Node 脚本语法检查
 ├── 先看这里.txt                # 给非开发者的简要上手说明
 ├── LICENSE                     # MIT License
 └── README.md
@@ -208,19 +219,36 @@ powershell -ExecutionPolicy Bypass -File launcher\build.ps1
 3. **本机常见代理端口探测**：`7897`（Clash Verge mixed）、`7890`（Clash）、`1080`、`10808`、`2080`、`10809`，只有真实通过 SOCKS5 握手或 HTTP CONNECT 响应的端口才会被采用
 4. 以上都没有 → **直连**
 
-优先级：**显式配置 > 自动检测**。
-
 | `proxy` 写法 | 行为 |
 |------|------|
 | `"auto"`（默认）、`""` | 按上面 1→4 自动检测 |
 | `"socks5h://127.0.0.1:7897"`、`"http://127.0.0.1:7897"` | 始终使用该固定代理（`socks5://` 会自动规范为 `socks5h://`；省略协议时按 `http://` 处理） |
 | `"direct"`、`"none"`、`"off"` | 强制直连（适用于 TUN 模式或无需代理的环境） |
 
-当前生效代理可在网页「⚙️ 配置」页签或 `GET /api/config` 的 `proxy_effective` / `proxy_source` 字段查看，启动日志也会打印，例如：
+优先级：**任务专属代理 > 代理池轮换 > 配置的 `proxy` / 自动检测**。
+
+### 代理池轮换（`proxy_pool`）
+
+在 `config.json` 的 `proxy_pool` 或网页「配置 → 代理池与防风控设置」中填写，每行一个代理：
 
 ```text
-[i] 代理: http://127.0.0.1:7897（系统代理）
+127.0.0.1:7897
+host:port:user:pass
+socks5h://user:pass@host:port
+http://user:pass@host:port
 ```
+
+- 支持 `host:port`、`host:port:user:pass`、`http://`、`socks5://`（自动规范为 `socks5h://`）。
+- 每个新任务按提交顺序**轮询**取一个代理；任务提交后代理即固定，重试沿用同一代理。
+- 代理池为空时退回 `proxy` 配置（默认 `auto` 自动检测）。
+- 在「配置」页签点击 **检测当前出口** 可查看出口 IP、地区、运营商、延迟，并提示受限地区或常见机房 ASN。
+- 页面展示的生效代理地址会隐藏密码（`user:***@host`）；「配置」页签的代理池输入框保留原值以便编辑。
+
+### 随机间隔与风控熔断
+
+- `delay_min_seconds` / `delay_max_seconds`（默认 `3` ~ `8` 秒）：仅当队列中同时存在多个排队/运行中任务时，后续任务开始前随机等待，单个任务不额外等待。
+- `circuit_breaker_limit`（默认 `2`，`0` 表示关闭）：同一队列连续 N 个任务收到 429 / Cloudflare / Turnstile / 人机验证等风控信号后自动熔断，把尚未开始的任务标记为「防风控熔断」跳过；换绑 / 2FA / 退出登录 / Cockpit 导出各自独立计数，成功一次即清零。
+- 触发熔断后：更换代理或调大间隔、降低 `max_parallel`，再点击失败任务重试（或重新提交）即可复位熔断状态。
 
 ---
 
@@ -229,6 +257,10 @@ powershell -ExecutionPolicy Bypass -File launcher\build.ps1
 | 字段 | 默认值 | 说明 |
 |------|--------|------|
 | `proxy` | `auto` | 代理策略，见上一节 |
+| `proxy_pool` | `""` | 代理池（多行字符串或数组）；每行一个代理，按任务轮询；为空则使用 `proxy` |
+| `delay_min_seconds` | `3` | 多任务同时排队/运行时，后续任务开始前的最小随机等待秒数（0~60） |
+| `delay_max_seconds` | `8` | 最大随机等待秒数（0~120，自动修正为不小于最小值） |
+| `circuit_breaker_limit` | `2` | 同一队列连续风控次数达到该值后自动熔断剩余任务；`0` 关闭（1~20） |
 | `to_sub2_dir` | `extras/toSub2` | toSub2 目录；支持相对路径（相对 `config.json` 所在目录）、绝对路径、`~`、环境变量 |
 | `rotate_dir` | `extras/rotate-2fa` | 2FA 更换工具目录（需含 `rotate-2fa.mjs`） |
 | `rebind_script` | `extras/toSub2/rebind-tosub2.mjs` | 换绑桥接脚本；留空或路径不存在时自动回退到 `<to_sub2_dir>/rebind-tosub2.mjs` |
@@ -241,7 +273,7 @@ powershell -ExecutionPolicy Bypass -File launcher\build.ps1
 | `mail_poll_seconds` | `5` | 自动接码轮询间隔（秒） |
 | `cockpit_output_dir` | `work/cockpit` | Cockpit JSON 输出目录（含令牌明文，注意清理） |
 
-修改配置后重启服务生效。
+修改配置后重启服务生效；其中 `proxy`、`proxy_pool`、`delay_min_seconds`、`delay_max_seconds`、`circuit_breaker_limit` 五项也可在网页「配置」页签修改，保存后立即生效并写回 `config.json`（保留其余字段）。
 
 ---
 
@@ -276,6 +308,28 @@ powershell -ExecutionPolicy Bypass -File launcher\build.ps1
 ### D. 退出所有登录
 
 输入 `邮箱----密码----2FA密钥` 单条提交或批量提交；协议登录后调用 `logout_all` 撤销账号所有设备会话，并显示登出前活跃设备数。失败任务支持单条重试或全部失败重试。
+
+### E. 环境自检
+
+切换到「环境自检」页签会自动检测（也可点击「重新检测」）：
+
+- Python 版本、`curl_cffi` 依赖
+- Node.js 版本、`extras/toSub2/node_modules` 是否安装
+- toSub2 目录、`protocol-login.mjs`、`rebind-tosub2.mjs`、`rotate-2fa.mjs`、`logout_all.py` 是否存在
+- `config.json` 是否存在、当前代理与代理池数量
+- 实际出口 IP、地区、运营商与延迟（含受限地区 / 机房 ASN 提示）
+
+每项给出「正常 / 警告 / 异常」状态与修复建议，首次部署或任务报错时先跑一次自检最快定位问题。
+
+### F. 导出中心
+
+切换到「导出中心」页签：
+
+1. **授权文件导出**：基于「Cockpit 导出」页签授权成功的账号，可选择 10 种格式：Cockpit Tools 扁平 JSON、Codex 官方 `auth.json`（多账号自动打包 ZIP）、Sub2API 标准导入包、CPA / CLIProxyAPI（JSON / JSONL / 分账号 ZIP）、Session JSON、PAT JSON、纯 `refresh_token` 清单、纯 `access_token` 清单。
+2. **素材与任务结果导出**：账号素材（`邮箱----密码----2FA`）TXT / Excel CSV、2FA 更换成功结果（`邮箱----密码----新2FA`）、邮箱换绑成功结果（`新邮箱----旧邮箱`）。
+3. 页面底部显示当前各类型成功数量；没有任何可用数据时会给出提示而不会生成空文件。
+
+> 导出文件含登录令牌或 2FA 密钥明文，请按密码文件同等保管，不要上传到网盘或提交到仓库。
 
 ---
 
@@ -323,6 +377,30 @@ powershell -ExecutionPolicy Bypass -File launcher\build.ps1
 执行 `chmod +x start.sh && ./start.sh`；底层脚本调用 `python`，如本机只有 `python3` 请自行配置别名。
 </details>
 
+<details>
+<summary><strong>8. 为什么有些任务开始前多等了 3~8 秒？</strong></summary>
+
+这是防风控随机间隔：仅当队列中同时存在多个排队/运行中任务时生效，单个任务不会等待。可在「配置」页签把 `delay_min_seconds` / `delay_max_seconds` 调小或设为 `0` 关闭。
+</details>
+
+<details>
+<summary><strong>9. 任务提示「防风控熔断」怎么办？</strong></summary>
+
+说明同一队列连续多个任务收到 429 / Cloudflare / Turnstile 等风控信号，系统已自动跳过剩余排队任务。请更换代理节点或调大随机间隔、降低 `max_parallel`，再重试失败任务（重试会自动复位熔断状态）；也可在「配置」页签把 `circuit_breaker_limit` 设为 `0` 关闭熔断。
+</details>
+
+<details>
+<summary><strong>10. 导出中心提示「还没有 Cockpit 导出成功的账号」？</strong></summary>
+
+授权文件类格式（Cockpit / auth.json / Sub2API / CPA / Session / PAT / 纯 Token）只从「Cockpit 导出」页签成功任务的令牌生成，请先在该页签完成至少一个账号的授权。素材类导出（换绑结果、2FA 结果、素材 TXT/CSV）则使用对应页签的成功任务。
+</details>
+
+<details>
+<summary><strong>11. 环境自检提示 toSub2 Node 依赖缺失？</strong></summary>
+
+在 `extras/toSub2` 目录执行 `npm ci`，完成后点「重新检测」。若提示 `curl_cffi` 缺失，请用运行本网站的同一个 Python 执行 `python -m pip install -r requirements.txt`。
+</details>
+
 ---
 
 ## 安全与隐私
@@ -331,6 +409,7 @@ powershell -ExecutionPolicy Bypass -File launcher\build.ps1
 - `config.json`、`accounts.txt`、`rebind_tasks.txt`、`work/`、导出结果 JSON 含敏感信息，已在 `.gitignore` 中忽略；**不要提交或发给他人**。
 - 代理地址与账号密码不会写入仓库；仓库内只保留脱敏示例文件（`*.example.*`）。
 - 任务列表接口不返回令牌明文；只有主动点击下载/复制/导出时才读取成功结果。
+- 导出中心的授权文件、素材 CSV / TXT 同样含令牌或 2FA 密钥明文；「配置」页签的代理池输入框会显示你填写的代理凭证（仅本机 127.0.0.1 可访问）。
 - 程序默认不开启公网访问；不要在路由器上做端口转发暴露 8000 端口。
 
 ---
@@ -341,7 +420,7 @@ powershell -ExecutionPolicy Bypass -File launcher\build.ps1
 # 1) 后端与取件脚本语法检查
 python -m py_compile app.py mail_bridge.py
 
-# 2) 代理自动检测离线单测（不访问网络）
+# 2) 离线单元测试（代理自动检测 + 代理池 / 熔断 / 环境自检 / 导出中心，共 27 项，不访问网络）
 python -m unittest discover -s tests -v
 
 # 3) vendored Node 脚本语法检查（需 Node 20+）

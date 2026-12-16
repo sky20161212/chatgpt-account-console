@@ -1,5 +1,9 @@
 {
   "proxy": "auto",
+  "proxy_pool": "",
+  "delay_min_seconds": 3,
+  "delay_max_seconds": 8,
+  "circuit_breaker_limit": 2,
   "to_sub2_dir": "extras/toSub2",
   "rotate_dir": "extras/rotate-2fa",
   "rebind_script": "extras/toSub2/rebind-tosub2.mjs",
