@@ -1,0 +1,1324 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChatGPT 账号运维台 · 本地工具</title>
+<style>
+:root {
+  --bg: #0b0d12;
+  --bg-grad: radial-gradient(1200px 600px at 20% -10%, #16233f 0%, transparent 55%),
+             radial-gradient(1000px 500px at 100% 0%, #1d1633 0%, transparent 50%);
+  --card: #151822;
+  --card2: #1a1e2b;
+  --border: #262b3a;
+  --border-hover: #333a4d;
+  --text: #e8eaf0;
+  --muted: #8b93a6;
+  --dim: #4a5164;
+  --primary: #4f8cff;
+  --primary-hover: #3d7bf0;
+  --primary-soft: rgba(79,140,255,.14);
+  --green: #2ecc71;
+  --green-soft: rgba(46,204,113,.14);
+  --amber: #f0a020;
+  --amber-soft: rgba(240,160,32,.14);
+  --red: #e5534b;
+  --red-soft: rgba(229,83,75,.14);
+  --violet: #8b7cf6;
+  --violet-soft: rgba(139,124,246,.14);
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  background: var(--bg);
+  background-image: var(--bg-grad);
+  color: var(--text);
+  min-height: 100vh;
+  -webkit-font-smoothing: antialiased;
+}
+.container { max-width: 980px; margin: 0 auto; padding: 28px 24px 60px; }
+
+/* 头部品牌区 */
+.header { display: flex; align-items: center; gap: 16px; margin-bottom: 24px; }
+.logo {
+  width: 46px; height: 46px; border-radius: 12px; flex-shrink: 0;
+  background: linear-gradient(135deg, #4f8cff, #8b7cf6);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 22px; font-weight: 700; color: #fff;
+  box-shadow: 0 6px 20px rgba(79,140,255,.35);
+}
+.header h1 { font-size: 21px; font-weight: 700; letter-spacing: .3px; }
+.header .sub { color: var(--muted); font-size: 13px; margin-top: 3px; }
+.header .env {
+  margin-left: auto; display: flex; gap: 8px; align-items: center;
+  flex-wrap: wrap;
+}
+.pill {
+  font-size: 11px; font-weight: 500; color: var(--muted);
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 20px; padding: 5px 12px; white-space: nowrap;
+}
+.pill b { color: var(--green); font-weight: 600; }
+
+/* 页签 */
+.tabs { display: flex; gap: 6px; margin-bottom: 20px; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 6px; }
+.tab {
+  flex: 1; text-align: center; padding: 12px 16px; border-radius: 9px;
+  font-size: 14px; font-weight: 600; color: var(--muted); cursor: pointer;
+  transition: all .18s; border: 1px solid transparent; display: flex; align-items: center; justify-content: center; gap: 8px;
+}
+.tab:hover { color: var(--text); background: var(--card2); }
+.tab.active { color: #fff; background: linear-gradient(135deg, #4f8cff, #5a6bf0); box-shadow: 0 4px 14px rgba(79,140,255,.35); }
+.tab .ico { font-size: 16px; }
+.panel { display: none; }
+.panel.active { display: block; animation: fade .25s ease; }
+@keyframes fade { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+/* 卡片 */
+.card {
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 14px; padding: 22px; margin-bottom: 18px;
+}
+.card h2 { font-size: 15px; font-weight: 600; margin-bottom: 4px; display: flex; align-items: center; gap: 8px; }
+.card h2 .ico { font-size: 15px; }
+.card .desc { font-size: 12.5px; color: var(--muted); margin-bottom: 16px; line-height: 1.6; }
+
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field.full { grid-column: 1 / -1; }
+.field label { font-size: 12px; color: var(--muted); font-weight: 500; }
+.field input, .field textarea {
+  background: #0d0f16; border: 1px solid var(--border); border-radius: 9px;
+  padding: 10px 12px; color: var(--text); font-size: 14px;
+  font-family: "SFMono-Regular", Consolas, "JetBrains Mono", monospace;
+  outline: none; transition: border .15s;
+}
+.field textarea { resize: vertical; min-height: 110px; line-height: 1.6; }
+.field input:focus, .field textarea:focus { border-color: var(--primary); }
+.field input::placeholder, .field textarea::placeholder { color: var(--dim); }
+
+.btn {
+  background: var(--primary); color: #fff; border: none; border-radius: 9px;
+  padding: 11px 22px; font-size: 14px; font-weight: 600; cursor: pointer;
+  transition: all .15s; display: inline-flex; align-items: center; gap: 6px;
+}
+.btn:hover { background: var(--primary-hover); transform: translateY(-1px); }
+.btn:disabled { opacity: .45; cursor: not-allowed; transform: none; }
+.btn.ghost { background: var(--card2); border: 1px solid var(--border); color: var(--text); }
+.btn.ghost:hover { border-color: var(--border-hover); background: #20242f; }
+.btn.violet { background: linear-gradient(135deg, #8b7cf6, #6a5ce0); }
+.btn.violet:hover { filter: brightness(1.08); }
+.actions { margin-top: 16px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.feedback { font-size: 13px; color: var(--muted); margin-top: 10px; min-height: 18px; }
+.feedback.error { color: var(--red); }
+.feedback.ok { color: var(--green); }
+
+/* 统计条 */
+.stats { display: flex; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
+.stat {
+  flex: 1; min-width: 90px; background: var(--card2); border: 1px solid var(--border);
+  border-radius: 10px; padding: 12px 14px; text-align: center;
+}
+.stat .num { font-size: 22px; font-weight: 700; line-height: 1.1; }
+.stat .lbl { font-size: 11px; color: var(--muted); margin-top: 4px; }
+.stat.total .num { color: var(--text); }
+.stat.running .num { color: var(--primary); }
+.stat.queued .num { color: var(--amber); }
+.stat.success .num { color: var(--green); }
+.stat.failed .num { color: var(--red); }
+
+/* 任务列表 */
+.task-list { display: flex; flex-direction: column; gap: 10px; }
+.task {
+  border: 1px solid var(--border); border-radius: 11px; padding: 14px 16px;
+  display: flex; align-items: center; gap: 14px; background: var(--card2);
+  transition: border .15s;
+}
+.task:hover { border-color: var(--border-hover); }
+.badge {
+  flex-shrink: 0; font-size: 12px; font-weight: 600; padding: 4px 11px;
+  border-radius: 20px; white-space: nowrap; display: flex; align-items: center; gap: 5px;
+}
+.badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.badge.queued { background: var(--amber-soft); color: var(--amber); }
+.badge.running { background: var(--primary-soft); color: var(--primary); }
+.badge.running::before { animation: pulse 1.2s infinite; }
+.badge.success { background: var(--green-soft); color: var(--green); }
+.badge.failed { background: var(--red-soft); color: var(--red); }
+.badge.awaiting_code { background: var(--violet-soft); color: var(--violet); }
+.badge.awaiting_code::before { animation: pulse 1.2s infinite; }
+@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
+.task .info { flex: 1; min-width: 0; }
+.task .emails { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task .arrow { color: var(--dim); margin: 0 5px; font-weight: 400; }
+.task .detail { font-size: 12px; color: var(--muted); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task .detail.ok { color: var(--green); }
+.task .detail.err { color: var(--red); }
+.task .detail.mono { font-family: "SFMono-Regular", Consolas, monospace; }
+.copy-btn {
+  flex-shrink: 0; background: transparent; border: 1px solid var(--border);
+  color: var(--muted); border-radius: 7px; padding: 6px 12px; font-size: 12px; cursor: pointer;
+  transition: all .15s; font-weight: 500;
+}
+.copy-btn:hover { color: var(--text); border-color: var(--primary); }
+.empty { text-align: center; color: var(--dim); font-size: 13px; padding: 40px 0; }
+
+/* 接码方式单选 */
+.radio-row { display: flex; gap: 18px; flex-wrap: wrap; padding: 4px 0; }
+.radio-row .radio { display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text); cursor: pointer; font-weight: 400; }
+.radio-row .radio input { width: auto; }
+
+/* 手动填码输入 */
+.code-input-row { display: flex; gap: 8px; margin-top: 6px; }
+.code-input-row input {
+  flex: 1; background: var(--card2); border: 1px solid var(--border); border-radius: 8px;
+  padding: 9px 12px; color: var(--text); font-size: 14px; font-family: "SFMono-Regular", Consolas, monospace;
+  letter-spacing: 3px; text-align: center;
+}
+.code-input-row input:focus { border-color: var(--violet); outline: none; }
+
+/* 配置面板 */
+.config-list { display: flex; flex-direction: column; gap: 10px; }
+.config-item {
+  display: flex; align-items: center; gap: 12px; padding: 10px 14px;
+  background: var(--card2); border: 1px solid var(--border); border-radius: 9px;
+}
+.config-item .k { font-size: 13px; color: var(--muted); min-width: 130px; font-weight: 500; }
+.config-item .v { font-size: 13px; color: var(--text); font-family: "SFMono-Regular", Consolas, monospace; word-break: break-all; }
+
+/* 格式说明块 */
+.fmt-hint {
+  background: var(--card2); border: 1px dashed var(--border); border-radius: 9px;
+  padding: 12px 14px; font-size: 12px; color: var(--muted); line-height: 1.7;
+  font-family: "SFMono-Regular", Consolas, monospace; margin-top: 12px;
+}
+.fmt-hint b { color: var(--violet); font-weight: 600; }
+</style>
+<style id="local-page-theme">
+/* 微澜  ·  ChatGPT 账号运维台
+   单文件外观主题，无远程依赖。图标与侧栏插画均随样式内嵌。 */
+:root{
+  color-scheme:light;
+  --bg:#f7f8fc;--card:#fff;--card2:#f7f8fd;--border:#e1e5ef;--border-hover:#c2cbe2;
+  --text:#1a233b;--muted:#596780;--dim:#69758c;--primary:#485ad6;--primary-hover:#3448c0;--primary-soft:#ebeeff;
+  --amber:#986014;--amber-soft:#fff3df;--green:#0f7866;--green-soft:#dcf6ed;
+  --red:#bb424a;--red-soft:#ffebec;--violet:#7051bf;--violet-soft:#eeeaff;
+  --ui:"Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",sans-serif;
+  --mono:"Cascadia Mono","SFMono-Regular",Consolas,"Microsoft YaHei UI",monospace;
+  --side:clamp(206px,16.4vw,236px);--edge:clamp(26px,3.2vw,60px);
+  --sun:url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHhtbG5zOnhsaW5rPSJodHRwOi8vd3d3LnczLm9yZy8xOTk5L3hsaW5rIiB2aWV3Qm94PSIwIDAgMjQwIDMxMCIgd2lkdGg9IjI0MCIgaGVpZ2h0PSIzMTAiPgogIDxkZWZzPgogICAgPGxpbmVhckdyYWRpZW50IGlkPSJkYXduIiB4Mj0iMCIgeTI9IjEiPgogICAgICA8c3RvcCBzdG9wLWNvbG9yPSIjZTVlOWZhIiBzdG9wLW9wYWNpdHk9IjAiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIuMzYiIHN0b3AtY29sb3I9IiNlNWU5ZmEiIHN0b3Atb3BhY2l0eT0iLjc1Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iLjgyIiBzdG9wLWNvbG9yPSIjZmZmMWU1Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZjhlYyIvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iaGF6ZSIgeDI9IjAiIHkyPSIxIj4KICAgICAgPHN0b3Agc3RvcC1jb2xvcj0iI2M2YzllOCIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNmMWU4ZWUiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImhpbGwiIHgyPSIuMTYiIHkyPSIxIj4KICAgICAgPHN0b3Agc3RvcC1jb2xvcj0iIzlhYTZkNyIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiNkNGQ5ZWQiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9Imxha2UiIHgyPSIuMDciIHkyPSIxIj4KICAgICAgPHN0b3Agc3RvcC1jb2xvcj0iI2U3ZWJmOCIvPgogICAgICA8c3RvcCBvZmZzZXQ9Ii4yMyIgc3RvcC1jb2xvcj0iI2M4ZDlmMyIvPgogICAgICA8c3RvcCBvZmZzZXQ9Ii42NSIgc3RvcC1jb2xvcj0iI2IyYzllZCIvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM5MWFjZGYiLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImdsaW50IiB4Mj0iMCIgeTI9IjEiPgogICAgICA8c3RvcCBzdG9wLWNvbG9yPSIjZmZmMWQ4Ii8+CiAgICAgIDxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZjFkYyIgc3RvcC1vcGFjaXR5PSIwIi8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogICAgPGcgaWQ9ImZpciI+CiAgICAgIDxwYXRoIGQ9Ik0tLjggMEwwLTU3IDEgMFoiLz4KICAgICAgPHBhdGggZD0iTTAtNjFRLTEtNTUtNC01MUwtMi01Mi02LTQ2LTMtNDdRLTUtNDMtOC00MkwtNC00Mi0xMC0zNi01LTM3US03LTMzLTEyLTMxTC03LTMxLTktMjgtNS0yOVEtOS0yNC0xNC0yM0wtOS0yMi0xMi0yMC02LTIyUS0xMC0xNi0xNi0xNEwtMTEtMTQtMTQtMTEtNC0xNC0yLTEyIDAtMTQgOC0xMiA3LTE0IDE0LTEyIDEwLTE2IDE1LTE1UTktMTkgNy0yM0wxMy0yMSAxMC0yNSAxMi0yNFE3LTI4IDYtMzFMMTEtMzAgNy0zNCAxMC0zM1E2LTM3IDQtNDBMOS0zOCA1LTQ0IDctNDMgMy00OCA2LTQ3UTItNTIgMC02MVoiLz4KICAgIDwvZz4KICAgIDxnIGlkPSJjb3BzZSI+CiAgICAgIDx1c2UgeGxpbms6aHJlZj0iI2ZpciIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMCAxKSBzY2FsZSguMzIgLjI4KSIvPgogICAgICA8dXNlIHhsaW5rOmhyZWY9IiNmaXIiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDUgMCkgc2NhbGUoLjM3IC4zOSkiLz4KICAgICAgPHVzZSB4bGluazpocmVmPSIjZmlyIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgxMSAxKSBzY2FsZSguMjUgLjIzKSIvPgogICAgICA8dXNlIHhsaW5rOmhyZWY9IiNmaXIiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE2IDApIHNjYWxlKC4yOSAuMzMpIi8+CiAgICAgIDx1c2UgeGxpbms6aHJlZj0iI2ZpciIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjAgMSkgc2NhbGUoLjI0IC4yMSkiLz4KICAgIDwvZz4KICA8L2RlZnM+CiAgPHBhdGggZmlsbD0idXJsKCNkYXduKSIgZD0iTTAgMEgyNDBWMTY2SDBaIi8+CiAgPGNpcmNsZSBjeD0iMTYyIiBjeT0iODciIHI9IjI1IiBmaWxsPSIjZmZkZmJlIiBvcGFjaXR5PSIuMzQiLz4KICA8Y2lyY2xlIGN4PSIxNjIiIGN5PSI4NyIgcj0iMjEuNSIgZmlsbD0iI2ZmZDFhNiIvPgogIDxnIGZpbGw9IiNmZmYiIG9wYWNpdHk9Ii42NSI+CiAgICA8cGF0aCBkPSJNLTUgNzlROCA3NyAxNyA3N1QzNiA3NVE1MSA3MiA2NCA3Nkw4OCA3NyA1NiA3OCA3NCA3OVoiLz4KICAgIDxwYXRoIGQ9Ik0xMjcgOTRMMTQ5IDkzIDE1OSA5MS44IDE5MCA5MSAxNjQgOTMuNSAxNzEgOTRaIi8+CiAgICA8cGF0aCBkPSJNMTg0IDY2UTE5OCA2NSAyMDYgNjNUMjI1IDYyTDI0NiA2NVoiLz4KICAgIDxwYXRoIGQ9Ik0yNSA4Nkw1MyA4NCA4NiA4NSAxMDAgODZaIi8+CiAgPC9nPgogIDxnIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzcxN2RhOSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4KICAgIDxwYXRoIGQ9Ik01NCA2MFE1OCA1OSA2MSA2MyA2MiA1OSA2NyA1OCIgc3Ryb2tlLXdpZHRoPSIxLjI1Ii8+CiAgICA8cGF0aCBkPSJNNzQgNTNRNzcgNTIgNzkgNTUgODEgNTIgODQgNTJNODkgNjZROTIgNjUgOTQgNjggOTUgNjUgOTggNjUiIHN0cm9rZS13aWR0aD0iMSIvPgogIDwvZz4KICA8cGF0aCBmaWxsPSJ1cmwoI2hhemUpIiBkPSJNMCAxMTBMMjAgMTA0IDMyIDEwNiA1MCA5OCA1OSA5NiA3MCA5MSA3NyA5MyA4MSA5MiA5NSAxMDEgMTAyIDEwMiAxMTAgMTA4IDEyMiAxMTEgMTM3IDExOSAxNTMgMTEwIDE2MyAxMDkgMTgyIDk5IDE4OSAxMDEgMjA2IDkzIDIxNyA5MCAyMzAgOTYgMjQwIDk4VjE3MkgwWiIvPgogIDxwYXRoIGZpbGw9IiNmOGYzZjIiIG9wYWNpdHk9Ii44IiBkPSJNNDYgMTAwTDcwIDkxIDc3IDkzIDgxIDkyIDk1IDEwMSAxMDIgMTAyIDExMCAxMDggOTAgMTAxIDg0IDEwMSA3OSA5NyA3NSA5OSA3MCA5NSA2MyA5OCA2NiA5NVpNMTg5IDEwMUwyMDYgOTMgMjE3IDkwIDIzMCA5NiAyMjIgOTUgMjE3IDkzIDIxMCA5NyAyMTEgOTVaIi8+CiAgPHBhdGggZmlsbD0iI2I4YmZkZiIgZD0iTTI0MCAxMDNRMjI3IDEwNiAyMjAgMTEwTDIxMCAxMTEgMTk2IDExOCAxODYgMTE5UTE3MiAxMjQgMTYzIDEyNEwxNTEgMTI5IDEyMCAxMzMgODMgMTUxSDI0MFoiLz4KICA8cGF0aCBmaWxsPSJ1cmwoI2hpbGwpIiBkPSJNMCA4OEw5IDkzIDE3IDk0IDI4IDEwMSAzOSAxMDQgNDYgMTA5IDU5IDExMiA2NyAxMTYgNzUgMTE2IDkzIDEyNSAxMDggMTI5IDEyMyAxMzcgMTQzIDE0MSAxNjcgMTU1SDBaIi8+CiAgPHBhdGggZmlsbD0iI2RjZTBlZiIgb3BhY2l0eT0iLjgiIGQ9Ik01MCAxMzlRODYgMTMzIDExMyAxMzhUMTc2IDEzNkwxOTAgMTQ2SDY2WiIvPgogIDxwYXRoIGZpbGw9IiNhMmFlZDciIGQ9Ik0yNDAgMTE1UTIxOCAxMTggMjA1IDEyNkwxOTEgMTI5IDE3OCAxMzUgMTU2IDEzOCAxMzggMTQ0IDEwOSAxNDcgOTIgMTUzSDI0MFoiLz4KICA8cGF0aCBmaWxsPSIjOGQ5ZGNkIiBkPSJNMCAxMTdRMTcgMTE5IDM0IDEyOEw1MyAxMzIgNjYgMTM4UTc1IDE0MSA4OSAxNDJMMTA1IDE0OCAxMzAgMTUyIDEzNyAxNTZIMFoiLz4KICA8cGF0aCBmaWxsPSJ1cmwoI2xha2UpIiBkPSJNMCAxNTRIMjQwVjMxMEgwWiIvPgogIDxwYXRoIGZpbGw9IiNmZmY3ZWMiIGQ9Ik0xOCAxNTRIMjMyTDE3NCAxNTYgMTMzIDE1NS41IDEwMyAxNTZaIi8+CiAgPHBhdGggZmlsbD0idXJsKCNnbGludCkiIGQ9Ik0xMzkgMTU1SDE4NkwxNzEgMTU5IDE4NyAxNjAgMTYwIDE2MyAxODIgMTY1IDE3MiAxNjggMTkwIDE3MSAxNzEgMTc0IDE5NCAxNzcgMTc4IDE4MCAxODUgMTg2IDE2NSAxOTIgMTk4IDE5NyAxNzkgMTk5IDE5OSAyMDMgMTc5IDIwOSAxOTYgMjE2IDEzOCAyMjQgMTQ5IDIwNyAxMzAgMjAyIDE1MCAxOTUgMTM0IDE5MSAxNDcgMTg0IDEzMSAxODEgMTUxIDE3NyAxMzggMTc0IDE1MyAxNzEgMTMzIDE2OSAxNTEgMTY1IDE0MyAxNjIgMTU5IDE1OVoiIG9wYWNpdHk9Ii44NCIvPgogIDxwYXRoIGZpbGw9IiNhMmI2ZGYiIG9wYWNpdHk9Ii42MiIgZD0iTTAgMTU0SDEyMEw5OSAxNTggNjggMTU5IDgzIDE2MSA0OCAxNjUgNzMgMTY3IDQwIDE3MSA1NyAxNzUgMCAxODFaTTI0MCAxNjBIMTYyTDIwMiAxNjQgMTg4IDE2NyAyMTUgMTY5IDE5NCAxNzAgMjQwIDE3NloiLz4KICA8ZyBmaWxsPSIjODI5NGM1Ij4KICAgIDx1c2UgeGxpbms6aHJlZj0iI2NvcHNlIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgyMTQgMTU4KSBzY2FsZSguOTUgLjc4KSIvPgogICAgPHVzZSB4bGluazpocmVmPSIjY29wc2UiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE5OSAxNTkpIHNjYWxlKC43NCAuNTQpIi8+CiAgICA8dXNlIHhsaW5rOmhyZWY9IiNjb3BzZSIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTg0IDE2MCkgc2NhbGUoLjcyIC4zNikiLz4KICAgIDxwYXRoIGQ9Ik0yNDAgMTQ1TDIyNyAxNDkgMjE1IDE1MCAyMDMgMTU1IDE4MSAxNTggMTU5IDE2MEgyNDBaIi8+CiAgPC9nPgogIDxnIGZpbGw9IiM3NDg4YmQiPgogICAgPHVzZSB4bGluazpocmVmPSIjY29wc2UiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAgMTYwKSBzY2FsZSgxLjIgMS4yMikiLz4KICAgIDx1c2UgeGxpbms6aHJlZj0iI2NvcHNlIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSgyMiAxNjMpIHNjYWxlKDEgLjg1KSIvPgogICAgPHVzZSB4bGluazpocmVmPSIjY29wc2UiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDQwIDE2NCkgc2NhbGUoLjkyIC41OSkiLz4KICAgIDx1c2UgeGxpbms6aHJlZj0iI2NvcHNlIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSg1NyAxNjUpIHNjYWxlKC42NiAuMzcpIi8+CiAgICA8cGF0aCBkPSJNMCAxNTBMMTIgMTU0IDIyIDE1NSA0MCAxNTkgNTkgMTYyIDc2IDE2NSA5OSAxNjcgMCAxNjhaIi8+CiAgPC9nPgogIDxnIGZpbGw9Im5vbmUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCI+CiAgICA8cGF0aCBkPSJNMTA3IDE2MEgxMzhNMTQyIDE2NUgxNjdNMTI0IDE3MUgxNTNNMTY0IDE3M0gxNzdNODYgMTc4SDExOU0xNDkgMTgwSDE4M00xODYgMTc3SDIwMU02NSAxODdIODRNMTA2IDE5MEgxNDFNMTU5IDE5NkgxNzhNMTg4IDE5MUgyMjJNMTc1IDIwOEgxOTlNMjEyIDIwNUgyNDVNNDYgMjE2SDg3TTExMSAyMzBIMTI3TTE3NSAyMzZIMjA1TTEzOSAyNDdIMTY3TTE5NiAyNTRIMjMzTTk1IDI2M0gxMjJNMTU0IDI3N0gxODMiIHN0cm9rZT0iI2ZiZmNmZiIgb3BhY2l0eT0iLjczIi8+CiAgICA8cGF0aCBkPSJNMzIgMTc2SDcxTTE5IDE4NEg1ME05OSAxODNIMTA3TTIwMiAxODNIMjI4TTg1IDIwMkgxMjBNMTYwIDIwMkgxNzRNNjIgMjA4SDk0TTE4NiAyMjBIMjIxTTgzIDIyNEgxMTNNMTUyIDIzMkgxNzhNMjA3IDI0M0gyNDRNNjYgMjUySDEwME0xMTIgMjcySDE0NU0xODYgMjkySDIyMCIgc3Ryb2tlPSIjOGZhOWQ5IiBvcGFjaXR5PSIuNjYiLz4KICA8L2c+CiAgPGcgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTQyIDIxOCkiPgogICAgPHBhdGggZmlsbD0iIzgxOWRkMiIgb3BhY2l0eT0iLjYiIGQ9Ik0tMjAgMkgyMEwxMCA1IDE1IDctNiA4IDkgMTAtNCAxMS0xNSA5LTEwIDZaIi8+CiAgICA8cGF0aCBmaWxsPSIjZjdmOGZlIiBvcGFjaXR5PSIuNzIiIGQ9Ik0tMTMgOEwyIDcgNCAxMS05IDEyIDUgMTQtMiAxNS03IDE4IDAgMTctMyAyMSA0IDIyIDEgMjUgNSAyOSA2IDE5IDIgMTggOCAxNSA1IDEzIDE0IDEyIDggMTAgMTIgOFoiLz4KICAgIDxwYXRoIGQ9Ik0yLTM4Vi0zIiBzdHJva2U9IiM1OTZjOWMiIHN0cm9rZS13aWR0aD0iMS4xNSIvPgogICAgPHBhdGggZmlsbD0iI2Y2YTE3YiIgZD0iTTItMzhMLTctMzYgMi0zNFoiLz4KICAgIDxwYXRoIGZpbGw9IiNmZmZlZjgiIGQ9Ik0uNS0zNFEtNS0xOC0xNi04TC41LTlaIi8+CiAgICA8cGF0aCBmaWxsPSIjZmZmIiBkPSJNNC0zMVExMy0xOSAxNS04TDQtOVoiLz4KICAgIDxwYXRoIGZpbGw9IiNlN2U4ZjIiIGQ9Ik00LTMxUTEwLTE4IDEwLTlMNC05WiIvPgogICAgPHBhdGggZmlsbD0iI2ZmZjdlYSIgZD0iTS04LTVMLTUtOEg0TDctNVoiLz4KICAgIDxwYXRoIGZpbGw9IiM1MzY4OTMiIGQ9Ik0tMTktNUwxOC02IDEyIDBILTEyWiIvPgogICAgPHBhdGggZmlsbD0iI2RmOTE2ZiIgZD0iTS0xOS01TDE4LTYgMTctNC41LTE3LTMuNVoiLz4KICAgIDxwYXRoIGZpbGw9IiNmOWZjZmYiIGQ9Ik0tMjcgMEgyNEwxMCAxLjUtMTIgMVoiLz4KICA8L2c+CiAgPHBhdGggZmlsbD0iIzg1OWNjZiIgZD0iTTI0MCAyNTdRMjIwIDI1NyAyMDEgMjY2TDE3NCAyNzMgMjA1IDI3MiAyNDAgMjY5WiIvPgogIDxnIGZpbGw9IiM3ODhmYzMiPgogICAgPHVzZSB4bGluazpocmVmPSIjY29wc2UiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDIxNyAyNjMpIHNjYWxlKDEuNSAxLjEpIi8+CiAgICA8dXNlIHhsaW5rOmhyZWY9IiNjb3BzZSIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMTk2IDI2OSkgc2NhbGUoMSAuNjMpIi8+CiAgICA8cGF0aCBkPSJNMjQwIDI1MkwyMTIgMjYxIDE5NSAyNjYgMTcwIDI3MiAxNDYgMjc0SDI0MFoiLz4KICA8L2c+CiAgPHBhdGggZmlsbD0iIzczODliZiIgZD0iTTAgMjIzTDI4IDIzMCA1MCAyNDIgNzUgMjQ3IDkyIDI1NSAxMjEgMjYxIDc4IDI2MiAxMTYgMjY5IDE0NiAyODQgMjQwIDMwNlYzMTBIMFoiLz4KICA8ZyBmaWxsPSIjNWY3N2IwIj4KICAgIDx1c2UgeGxpbms6aHJlZj0iI2ZpciIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoNDEgMjUxKSBzY2FsZSgxIDEuMTYpIi8+CiAgICA8dXNlIHhsaW5rOmhyZWY9IiNmaXIiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDYxIDI1OSkgc2NhbGUoLjc2IC44NikiLz4KICAgIDx1c2UgeGxpbms6aHJlZj0iI2NvcHNlIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSg2OSAyNjIpIHNjYWxlKDEuMzggMS4zNCkiLz4KICAgIDxwYXRoIGQ9Ik0wIDIyNUw1MSAyNDUgNjkgMjUyIDkzIDI1OCAxMDggMjY1IDczIDI2NCAxMTAgMjc0IDE2MiAyOTAgMTk5IDMxMEgwWiIvPgogIDwvZz4KICA8ZyBmaWxsPSIjNDY1ZTk5Ij4KICAgIDx1c2UgeGxpbms6aHJlZj0iI2ZpciIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMiAyNzIpIHNjYWxlKDEuNTUgMS43NCkiLz4KICAgIDx1c2UgeGxpbms6aHJlZj0iI2ZpciIgdHJhbnNmb3JtPSJ0cmFuc2xhdGUoMjcgMjgwKSBzY2FsZSgxLjQ1IDEuNTUpIi8+CiAgICA8dXNlIHhsaW5rOmhyZWY9IiNmaXIiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDUxIDI5MSkgc2NhbGUoMS4wNSAxLjE2KSIvPgogICAgPHVzZSB4bGluazpocmVmPSIjZmlyIiB0cmFuc2Zvcm09InRyYW5zbGF0ZSg3MyAzMDMpIHNjYWxlKC45NCAuOTQpIi8+CiAgICA8cGF0aCBkPSJNMCAyNTdRMjMgMjYxIDM5IDI3MVQ3MiAyODZMOTcgMjkxIDExOSAzMDIgMTQ5IDMxMEgwWiIvPgogIDwvZz4KPC9zdmc+Cg==");--logo:url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI0OCIgaGVpZ2h0PSI0OCIgdmlld0JveD0iMCAwIDQ4IDQ4Ij4KIDxkZWZzPgogIDxsaW5lYXJHcmFkaWVudCBpZD0icyIgeDE9IjAiIHkxPSIwIiB4Mj0iLjg1IiB5Mj0iMSI+PHN0b3Agc3RvcC1jb2xvcj0iIzdjOTZmZiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzQ2NTFkMSIvPjwvbGluZWFyR3JhZGllbnQ+CiA8L2RlZnM+CiA8cmVjdCB4PSIxIiB5PSIxIiB3aWR0aD0iNDYiIGhlaWdodD0iNDYiIHJ4PSIxNCIgZmlsbD0idXJsKCNzKSIvPgogPHBhdGggZD0iTTI0IDguOHYyMC41SDEwLjhDMTcuMiAyMiAyMS4xIDE1LjMgMjQgOC44WiIgZmlsbD0iI2ZmZiIvPgogPHBhdGggZD0iTTI3IDEzdjE2LjJoMTAuM0MzNiAyMy45IDMyLjEgMTcuNyAyNyAxM1oiIGZpbGw9IiNjNmQ2ZmYiLz4KIDxwYXRoIGQ9Ik04LjcgMzIuMmgzMC42bC00LjYgNUgxNS42TDguNyAzMi4yWiIgZmlsbD0iI2ZmZiIvPgo8L3N2Zz4K");--inbox:url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMDIiIGhlaWdodD0iNjAiIHZpZXdCb3g9IjAgMCAxMDIgNjAiIGZpbGw9Im5vbmUiPgogPGVsbGlwc2UgY3g9IjUxIiBjeT0iNTMiIHJ4PSIzMiIgcnk9IjMiIGZpbGw9IiNlOWVkZmIiLz4KIDxwYXRoIGQ9Ik0yNiAzN2w4LTE4YTMgMyAwIDAgMSAzLTJoMjhhMyAzIDAgMCAxIDMgMmw4IDE4djlIMjZaIiBmaWxsPSIjZGNlM2ZmIiBzdHJva2U9IiNhZWJiZWQiIHN0cm9rZS13aWR0aD0iMS4zIi8+CiA8ZyB0cmFuc2Zvcm09InJvdGF0ZSgtOSA0OSAyNCkiPgogIDxyZWN0IHg9IjM3IiB5PSI3IiB3aWR0aD0iMjkiIGhlaWdodD0iMzQiIHJ4PSI0IiBmaWxsPSIjZmZmIiBzdHJva2U9IiM5Y2FlZTgiIHN0cm9rZS13aWR0aD0iMS40Ii8+CiAgPHBhdGggZD0iTTQzIDE1aDE2TTQzIDIwaDExTTQzIDI1aDE0IiBzdHJva2U9IiNiZmNjZjEiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLXdpZHRoPSIyIi8+CiA8L2c+CiA8cGF0aCBkPSJNMjYgMzVoMTRjMi42IDAgMi40IDUgNS4yIDVoMTEuNmMyLjggMCAyLjYtNSA1LjItNWgxNHYxM2E0IDQgMCAwIDEtNCA0SDMwYTQgNCAwIDAgMS00LTRaIiBmaWxsPSIjZWVmMmZmIiBzdHJva2U9IiM5Y2FlZTgiIHN0cm9rZS13aWR0aD0iMS40Ii8+CiA8cGF0aCBkPSJNMjAgMjBoNm0tMy0zdjZNNzggMTFoNW0tMi41LTIuNXY1IiBzdHJva2U9IiNhY2JiZWYiIHN0cm9rZS13aWR0aD0iMS41IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KIDxjaXJjbGUgY3g9Ijg1IiBjeT0iMzEiIHI9IjIuMiIgZmlsbD0iI2QyZGFmYiIvPjxjaXJjbGUgY3g9IjE2IiBjeT0iMzgiIHI9IjEuNjUiIGZpbGw9IiNjZmRhZmYiLz4KPC9zdmc+Cg==");
+  --field:#d6dceb;--brand:#4556cf;--focus:#bfc9ff;--line:#e9ecf3;
+  --panel-gap:20px;--pad:26px;
+  --mail:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2.5' y='4.5' width='19' height='15' rx='3'/%3E%3Cpath d='m3.5 6 8.5 7 8.5-7'/%3E%3C/g%3E%3C/svg%3E");
+  --mfa:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' d='M12 2.5 20 6v5c0 5-3.8 8.3-8 10.5C7.8 19.3 4 16 4 11V6zM8.7 11.7l2.2 2.2 4.5-4.5'/%3E%3C/svg%3E");
+  --export:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' d='M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4'/%3E%3C/svg%3E");
+  --config:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cg fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M3 7h4m5 0h9M3 17h9m5 0h4'/%3E%3Ccircle cx='9.5' cy='7' r='2.5'/%3E%3Ccircle cx='14.5' cy='17' r='2.5'/%3E%3C/g%3E%3C/svg%3E");
+  --sheet:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round' d='M6 3h9l4 4v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM14 3v5h5M8 12h7m-7 4h5'/%3E%3C/svg%3E");
+  --list:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round' d='m2.5 6 1.5 1.5L7 4.5M10 6h11M3 12h3m4 0h11M3 18h3m4 0h11'/%3E%3C/svg%3E");
+  --screen:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1ZM9 21h6m-3-4v4' fill='none' stroke='black' stroke-linecap='round' stroke-width='1.8'/%3E%3C/svg%3E");
+}
+body{background:var(--bg);color:var(--text);font:14px/1.5 var(--ui);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+button,input,textarea{font:inherit}
+body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-right:1px solid #e2e6f1;background:#f2f4fb var(--sun) no-repeat bottom left/100% auto;pointer-events:none}
+.container{width:auto;max-width:none;margin:0 0 0 var(--side);padding:0 var(--edge) 44px;position:relative}
+.header{margin:0;display:contents}
+.logo{position:fixed;top:30px;left:26px;width:43px;height:43px;background:var(--logo) center/contain no-repeat;box-shadow:none;color:transparent;font-size:0;display:block;border-radius:0}
+.header>div:nth-child(2){position:fixed;top:28px;left:81px;max-width:calc(var(--side) - 90px)}
+.header h1{width:109px;max-width:100%;font:500 13.5px/1.6 var(--ui);letter-spacing:.1px;color:#536180;word-break:keep-all}
+.header h1::first-line{font-size:19px;line-height:1.35;color:#172142;font-weight:700;letter-spacing:-.42px}
+.header .sub{display:none}
+.header .env{position:absolute;top:30px;right:var(--edge);height:34px;gap:17px;flex-wrap:nowrap;margin:0}
+.pill{display:flex;align-items:center;gap:7px;background:none;border:0;color:#5b6780;font:500 13px/1.55 var(--ui);padding:0;border-radius:0}
+.pill b{color:#273653;font-size:14px;font-weight:600}
+.pill:last-child{gap:6px;font-size:0;order:-1}
+.pill:last-child:before{content:"";display:block;width:17px;height:17px;background:#55637e;mask:var(--screen) center/contain no-repeat}
+.pill:last-child b{font-size:13px;color:#53617d;font-weight:500}
+.pill:last-child b:after{content:"模式"}
+.pill:first-child{padding-left:17px;border-left:1px solid #d8ddeb}
+.pill:first-child b{color:var(--brand);font-weight:650}
+.tabs{position:fixed;left:15px;top:115px;display:flex;flex-direction:column;gap:7px;width:calc(var(--side) - 30px);margin:0;border:0;padding:0;background:none;border-radius:0}
+.tab,.tab.active,.tab:hover{display:flex;align-items:center;justify-content:flex-start;flex:none;gap:13px;background:transparent;border:0;border-radius:10px;box-shadow:none;padding:0 17px;height:47px;color:#526079;font:500 15px/1.5 var(--ui);transition:background-color .16s ease-out,color .16s ease-out}
+.tab:hover{background:#e9edf9;color:#243660}
+.tab.active{background:#e1e6ff;color:#354ac6;font-weight:650}
+.tab .ico,.card h2 .ico{display:block;width:20px;height:20px;flex:none;background:currentColor;mask:var(--glyph) center center/contain no-repeat;font-size:0}
+.tab:nth-child(1),#panel-rebind{--glyph:var(--mail);--heading:"邮箱换绑"}
+.tab:nth-child(2),#panel-rotate{--glyph:var(--mfa);--heading:"2FA 更换"}
+.tab:nth-child(3),#panel-cockpit{--glyph:var(--export);--heading:"Cockpit 导出"}
+.tab:nth-child(4),#panel-logout{--glyph:var(--export);--heading:"退出所有登录"}
+.tab:nth-child(5),#panel-config{--glyph:var(--config);--heading:"本地配置"}
+.tab:last-child{margin-top:23px;position:relative}
+.tab:last-child:before{content:"";position:absolute;top:-16px;left:11px;right:11px;height:1px;background:#dfe4f0}
+.tab:last-child:after{content:""}
+.panel.active{display:grid;grid-template-columns:minmax(0,1.43fr) minmax(0,1fr);gap:var(--panel-gap);align-items:start;animation:none;max-width:1272px;margin:0 auto}
+.panel.active:before{content:var(--heading);grid-column:1/-1;display:block;margin:26px 0 2px;font:650 28px/1.45 var(--ui);letter-spacing:-.6px;color:#17213a}
+.card{background:#fff;min-width:0;margin:0;border:1px solid var(--border);border-radius:15px;padding:23px var(--pad) 24px;box-shadow:0 2px 4px #1f325004}
+.card h2{display:flex;gap:10px;align-items:center;font:650 17px/1.55 var(--ui);margin:0 0 6px;letter-spacing:-.1px;color:#1c2843;overflow-wrap:anywhere}
+.card h2 .ico{width:19px;height:19px;color:var(--primary)}
+.card:nth-child(2) h2{--glyph:var(--sheet)}
+.card:nth-child(3) h2{--glyph:var(--list)}
+.card .desc{font:400 13px/1.7 var(--ui);margin:0 0 19px;color:var(--muted);overflow-wrap:anywhere}
+.card:only-child,.card:nth-child(3){grid-column:1/-1}
+.form-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px 18px}
+.field{gap:7px;min-width:0}
+.field label{font:500 13.5px/1.5 var(--ui);color:#33405b;overflow-wrap:anywhere}
+.field input:not([type=radio]),.field textarea,.code-input-row input{width:100%;max-width:100%;min-width:0;min-height:42px;padding:9px 12px;border:1px solid var(--field);border-radius:8px;background:#fff;color:var(--text);font:400 14px/1.55 var(--ui);transition:border-color .16s ease-out,box-shadow .16s ease-out;letter-spacing:0}
+.field input::placeholder,.field textarea::placeholder{color:#6c7890;font-size:13.5px;opacity:1}
+.field textarea{background:#fafbff;line-height:1.8;padding:14px;min-height:178px;resize:vertical}
+.field input:not([type=radio]):hover,.field textarea:hover{border-color:#aab5cd}
+.field input:not([type=radio]):focus,.field textarea:focus,.code-input-row input:focus{outline:none;border-color:#677ae8;box-shadow:0 0 0 3px #485ad615}
+:focus-visible{outline:3px solid var(--focus);outline-offset:2px}
+.field input[type=file]:not([type=radio]){display:block;max-width:100%;min-height:58px;padding:13px 14px;background:#f8f9fe;border:1px dashed #b9c3dc;font-size:13px;color:#5b6a89}
+.field input[type=file]::file-selector-button{font:500 13px/1.5 var(--ui);padding:5px 11px;border:1px solid #d5daf0;background:#fff;margin-right:12px;border-radius:6px;color:#4354bf;cursor:pointer}
+.radio-row{display:flex;gap:8px 21px;padding:0;flex-wrap:wrap}
+.radio-row .radio{color:#49566f;font-size:13.5px;font-weight:400;display:flex;gap:8px;line-height:1.65;align-items:baseline}
+.radio-row .radio input{width:16px;height:16px;flex:none;position:relative;top:3px;accent-color:var(--primary);cursor:pointer}
+.actions{display:flex;align-items:center;gap:11px;flex-wrap:wrap;margin-top:20px}
+.btn,.btn.violet,.btn.ghost,.copy-btn{min-height:40px;font:550 14px/1.45 var(--ui);padding:9px 18px;border-radius:8px;border:1px solid transparent;box-shadow:none;justify-content:center;transition:background-color .16s ease-out,color .16s ease-out,border-color .16s ease-out}
+.btn,.btn.violet{background:var(--primary);color:#fff}
+.btn:hover,.btn.violet:hover{background:var(--primary-hover);transform:none;filter:none}
+.btn.ghost,.copy-btn{background:#fff;border-color:#d5dbe9;color:#354360;font-weight:500}
+.btn.ghost:hover,.copy-btn:hover{background:#f6f7ff;color:var(--primary);border-color:#b1bbed;transform:none}
+.copy-btn{font-size:13px;padding:6px 11px;min-height:33px}
+.btn:disabled,.btn.ghost:disabled{opacity:.48;transform:none;cursor:default}
+.feedback:empty{display:none}
+.feedback:not(:empty){overflow-wrap:anywhere;margin:11px 0 0;line-height:1.65}
+.fmt-hint{margin-top:17px;background:none;border:none;border-top:1px solid var(--line);border-radius:0;padding:13px 0 0;color:var(--muted);font:400 12.5px/1.75 var(--ui);overflow-wrap:anywhere}
+.fmt-hint b{font-weight:550;color:#465679}
+.card:nth-child(2) .form-grid{grid-template-columns:minmax(0,1fr);row-gap:17px}
+.card:nth-child(2) .btn.violet{color:var(--brand);background:#f1f3ff;border-color:#d9dfff}
+.card:nth-child(2) .btn.violet:hover{background:#e9edff;border-color:#bdc7ff}
+.card:nth-child(3){display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:0 15px;padding-top:19px;padding-bottom:18px}
+.card:nth-child(3) h2{grid-column:1;grid-row:1;margin:0}
+.card:nth-child(3) .actions{grid-row:1;grid-column:2;margin:0!important;justify-content:end}
+.card:nth-child(3) .btn.ghost{min-height:34px;padding:6px 12px;font-size:13px}
+.card:nth-child(3) .btn.ghost:before{content:"";width:16px;height:16px;flex:none;mask:var(--export) center/contain no-repeat;background:currentColor}
+.stats,.task-list{grid-column:1/-1;min-width:0}
+.stats{display:flex;gap:15px 0;flex-wrap:wrap;padding:18px 0 16px;margin:0;border-bottom:1px solid var(--line)}
+.stat{display:flex;flex-direction:row-reverse;align-items:baseline;gap:9px;flex:0 0 auto;min-width:0;background:none;padding:0 21px;border:0;border-radius:0;position:relative}
+.stat:first-child{padding-left:0}
+.stat+.stat:after{content:"";position:absolute;left:0;top:22%;width:1px;height:56%;background:#e3e7f1}
+.stat .lbl{font-size:13px;line-height:1.6;margin:0;color:#596781}
+.stat .num{font-size:17px;line-height:1.3;font-weight:650}
+.stat.awaiting_code .num{color:var(--violet)}
+.empty{padding:19px 0 5px;color:#69768d;font:400 13px/1.5 var(--ui);text-align:center}
+.empty:before{content:"";display:block;margin:0 auto 7px;width:86px;height:49px;background:var(--inbox) center/contain no-repeat}
+.task-list{gap:0}
+.task{padding:16px 0;background:none;border:none;border-bottom:1px solid var(--line);border-radius:0}
+.task:last-child{border:none;padding-bottom:0}
+.task .detail{font-size:13px}
+.badge{font-size:12px;gap:7px;padding:4px 10px}
+.badge.running:before,.badge.awaiting_code:before{animation:none}
+.config-list{gap:0}
+.config-item{padding:15px 0;background:none;border:none;border-bottom:1px solid var(--line);border-radius:0}
+.config-item .k{flex:none;font-size:14px}
+.config-item .v{font-family:var(--mono);font-size:13px}
+@media(min-width:1600px){.header .env{right:max(var(--edge),calc((100% - 1272px)/2))}}
+@media(min-width:1101px){
+ .panel:not(#panel-config){grid-template-rows:auto auto 1fr}
+ .panel>.card:first-child:not(:only-child){grid-row:2/4}
+ .panel>.card:nth-child(2){grid-column:2;grid-row:2}
+ .panel>.card:nth-child(3){grid-row:4}
+ .panel:not(#panel-config){row-gap:0}
+ .panel:not(#panel-config):before{margin-bottom:22px}
+ .card:nth-child(3){margin-top:var(--panel-gap)}
+}
+@media(max-width:1320px){
+ :root{--side:196px;--pad:21px;--edge:26px;--panel-gap:16px}
+ .tabs{left:13px;width:calc(var(--side) - 26px)}.tab{padding-inline:14px;gap:11px}
+ .logo{left:21px}.header>div:nth-child(2){left:75px}.header h1{width:100px}
+ .form-grid{gap:14px}.field label,.radio-row .radio{font-size:13px}
+ .stat{padding-inline:17px}.stat:first-child{padding-left:0}
+}
+@media(max-height:640px) and (min-width:901px){
+ body:before{background-size:100% auto;background-position:left 0 bottom -95px}.tabs{top:94px;gap:4px}.tab,.tab.active,.tab:hover{height:42px}
+}
+@media(max-height:485px) and (min-width:901px){body:before{background-image:none}.tabs{top:80px;max-height:calc(100vh - 90px);overflow-y:auto}.logo{top:19px}.header>div:nth-child(2){top:17px}}
+@media(max-width:1100px){
+ :root{--side:185px;--edge:25px;--pad:24px;--panel-gap:17px}
+ .panel.active{grid-template-columns:minmax(0,1fr)}
+ .card:nth-child(2) .form-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .card:nth-child(2) textarea{min-height:120px}
+ .tab,.tab.active,.tab:hover{font-size:14px;gap:10px;padding-inline:14px}
+ .stat{padding-inline:14px}
+}
+@media(max-width:900px){
+ :root{--side:0px;--edge:4.5vw;--pad:23px}
+ body:before{display:none}
+ .header{display:flex;position:relative;align-items:center;min-height:74px;gap:11px}
+ .logo,.header>div:nth-child(2),.header .env{position:static}
+ .logo{width:36px;height:36px;flex:none}
+ .header>div:nth-child(2){max-width:100%;min-width:0}
+ .header h1,.header h1::first-line{width:auto;max-width:none;white-space:nowrap;font-size:18px;line-height:1.4;font-weight:650;letter-spacing:-.2px;color:#1b2542}
+ .header .env{margin-left:auto}
+ .tabs{position:static;display:flex;flex-direction:row;align-items:center;gap:10px;width:100%;margin:0 0 17px;padding:0 0 12px;border-bottom:1px solid #dfe4f1;overflow-x:auto}
+ .tab,.tab.active,.tab:hover{padding:0 16px;height:44px;gap:8px;font-size:14px;white-space:nowrap}
+ .tab .ico{width:17px;height:17px}
+ .tab:last-child{margin:0 0 0 auto}.tab:last-child:before{content:none}.tab:last-child:after{content:none}
+ .panel.active:before{display:none}
+ .stat{padding-inline:12px}
+ .card{padding:21px var(--pad)}
+}
+@media(max-width:700px){
+ :root{--pad:18px;--panel-gap:14px}
+ .header .env .pill:first-child{display:none}
+ .tabs{justify-content:space-between;gap:4px}
+ .tab,.tab.active,.tab:hover{padding:0 11px;font-size:14px;gap:5px}
+ .tab:last-child{margin:0}
+ .tab .ico{display:none}
+ .form-grid,.card:nth-child(2) .form-grid{grid-template-columns:minmax(0,1fr);gap:14px}
+ .card h2{font-size:16px}.card .desc{margin-bottom:15px;line-height:1.65}
+ .card:nth-child(3){grid-template-columns:minmax(0,1fr)}
+ .card:nth-child(3) .actions{grid-column:1;grid-row:auto;justify-content:flex-start;margin-top:13px!important}
+ .field textarea{min-height:105px}
+ .task{flex-wrap:wrap;gap:10px}.task .info{min-width:55%}.task .detail{overflow-wrap:anywhere;white-space:normal}
+ .config-item{display:block}.config-item .v{margin-top:3px}
+ .radio-row .radio{font-size:13.5px;line-height:1.65}
+ .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px 0}
+ .stat,.stat:first-child{padding:0;justify-content:center}.stat:nth-child(4):after{display:none}
+}
+@media(max-width:500px){
+ .container{padding-bottom:24px}.header{min-height:64px}.header h1,.header h1::first-line{font-size:16px}.logo{width:30px;height:30px}
+ .tab,.tab.active,.tab:hover{font-size:13px;padding-inline:9px}
+ .tabs{gap:3px;margin-bottom:14px;padding-bottom:9px}
+ .card,.card:nth-child(3){padding:17px var(--pad);border-radius:12px}
+ .pill:last-child b{font-size:12px}.pill:last-child:before{width:15px;height:15px}
+ .btn,.btn.ghost,.btn.violet{font-size:13.5px;min-height:42px;padding:9px 14px}
+ .card:nth-child(3) .btn.ghost{font-size:12px;white-space:normal;text-align:left;overflow-wrap:anywhere;min-height:39px}
+ .code-input-row{flex-wrap:wrap}.code-input-row input{min-width:90px}
+}
+@media(max-width:370px){
+ :root{--pad:15px;--edge:3.75vw}
+ .tab,.tab.active,.tab:hover{padding-inline:7px;font-size:12.5px}
+ .header .env{display:none}.actions .btn{width:100%}
+}
+@media(prefers-reduced-motion:reduce){*,*:after,*:before{animation:none!important;transition:none!important}}
+
+</style>
+</head>
+<body>
+<div class="container">
+  <div class="header">
+    <div class="logo">GPT</div>
+    <div>
+      <h1>ChatGPT 账号运维台</h1>
+      <div class="sub">邮箱换绑 · 2FA 更换 · Cockpit 导出 · 退出所有登录</div>
+    </div>
+    <div class="env">
+      <span class="pill">最大并行 <b>5</b></span>
+      <span class="pill">模式 <b>本地</b></span>
+    </div>
+  </div>
+
+  <div class="tabs">
+    <div class="tab active" data-tab="rebind">
+      <span class="ico">📮</span> 邮箱换绑
+    </div>
+    <div class="tab" data-tab="rotate">
+      <span class="ico">🔐</span> 2FA 更换
+    </div>
+    <div class="tab" data-tab="cockpit">
+      <span class="ico">🚀</span> Cockpit 导出
+    </div>
+    <div class="tab" data-tab="logout">
+      <span class="ico">🚪</span> 退出所有登录
+    </div>
+    <div class="tab" data-tab="config">
+      <span class="ico">⚙️</span> 配置
+    </div>
+  </div>
+
+  <!-- ============ 邮箱换绑 ============ -->
+  <div class="panel active" id="panel-rebind">
+    <div class="card">
+      <h2><span class="ico">➕</span>提交换绑任务</h2>
+      <div class="desc">toSub2 协议登录旧账号(支持邮箱OTP) → 触发给新邮箱发码 → 接码 → 完成换绑(2FA 密钥不变)</div>
+      <div class="form-grid">
+        <div class="field">
+          <label>旧邮箱(要换绑的 ChatGPT 账号)</label>
+          <input id="old_email" type="email" placeholder="old@example.com" autocomplete="off">
+        </div>
+        <div class="field">
+          <label>密码</label>
+          <input id="password" type="password" placeholder="账号密码" autocomplete="off">
+        </div>
+        <div class="field">
+          <label>2FA 密钥(TOTP Base32)</label>
+          <input id="totp" type="text" placeholder="BASE32SECRET" autocomplete="off">
+        </div>
+        <div class="field">
+          <label>新邮箱(换绑目标)</label>
+          <input id="new_email" type="email" placeholder="new@outlook.com" autocomplete="off">
+        </div>
+        <div class="field full">
+          <label>接码方式</label>
+          <div class="radio-row">
+            <label class="radio"><input type="radio" name="mail_mode" value="auto" checked> 自动接码（填新邮箱 clientId + refreshToken，自动拉验证码）</label>
+            <label class="radio"><input type="radio" name="mail_mode" value="manual"> 手动填码（验证码发到新邮箱后，你自己查收并手动填入）</label>
+          </div>
+        </div>
+        <div class="field" id="clientField">
+          <label>新邮箱 clientId（自动接码必填）</label>
+          <input id="client_id" type="text" placeholder="9e5f94bc-..." autocomplete="off">
+        </div>
+        <div class="field" id="tokenField">
+          <label>新邮箱 refreshToken（自动接码必填）</label>
+          <input id="refresh_token" type="text" placeholder="M.C532..." autocomplete="off">
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="submitBtn">提交任务</button>
+        <button class="btn ghost" id="importBtn">导入 txt(一行一号)</button>
+        <input type="file" id="fileInput" accept=".txt" style="display:none;">
+      </div>
+      <p class="feedback" id="feedback"></p>
+      <div class="fmt-hint">
+        单号格式: <b>旧邮箱----密码----TOTP密钥----新邮箱----clientId----refreshToken</b>（自动接码 6 段；手动接码可省 clientId/refreshToken）
+      </div>
+    </div>
+
+    <div class="card">
+      <h2><span class="ico">📁</span>双文件配对导入(推荐批量)</h2>
+      <div class="desc">分别上传「旧账号文件」和「新邮箱凭证文件」,按行号一一对应配对</div>
+      <div class="form-grid">
+        <div class="field">
+          <label>旧账号文件(邮箱----密码----2FA密钥)</label>
+          <input id="oldFile" type="file" accept=".txt">
+        </div>
+        <div class="field">
+          <label>新邮箱凭证文件(邮箱----密码----clientId----refreshToken)</label>
+          <input id="newFile" type="file" accept=".txt">
+        </div>
+        <div class="field full">
+          <label>接码方式</label>
+          <div class="radio-row">
+            <label class="radio"><input type="radio" name="paired_mail_mode" value="auto" checked> 自动接码</label>
+            <label class="radio"><input type="radio" name="paired_mail_mode" value="manual"> 手动填码</label>
+          </div>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn violet" id="pairedBtn">配对导入</button>
+      </div>
+      <p class="feedback" id="pairedFeedback"></p>
+    </div>
+
+    <div class="card">
+      <h2><span class="ico">📋</span>换绑任务</h2>
+      <div class="stats" id="rebindStats"></div>
+      <div class="actions" style="margin: 0 0 14px 0;">
+        <button class="btn ghost" id="exportBtn">导出成功结果(新邮箱----旧邮箱)</button>
+      </div>
+      <div class="task-list" id="taskList"></div>
+    </div>
+  </div>
+
+  <!-- ============ 2FA 更换 ============ -->
+  <div class="panel" id="panel-rotate">
+    <div class="card">
+      <h2><span class="ico">🔐</span>提交 2FA 更换任务</h2>
+      <div class="desc">输入旧账号(邮箱+密码+旧 2FA),自动登录并替换成全新 2FA 密钥,全程无空窗期</div>
+      <div class="form-grid">
+        <div class="field">
+          <label>邮箱</label>
+          <input id="r_email" type="email" placeholder="account@example.com" autocomplete="off">
+        </div>
+        <div class="field">
+          <label>密码</label>
+          <input id="r_password" type="password" placeholder="账号密码" autocomplete="off">
+        </div>
+        <div class="field full">
+          <label>旧 2FA 密钥(TOTP Base32)</label>
+          <input id="r_totp" type="text" placeholder="JBSWY3DPEHPK3PXP" autocomplete="off">
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="rSubmitBtn">提交任务</button>
+        <button class="btn ghost" id="rImportBtn">导入 txt(一行一号)</button>
+        <input type="file" id="rFileInput" accept=".txt" style="display:none;">
+      </div>
+      <p class="feedback" id="rFeedback"></p>
+      <div class="fmt-hint">
+        单号格式: <b>邮箱----密码----旧2FA密钥</b>(一行一个)
+      </div>
+    </div>
+
+    <div class="card">
+      <h2><span class="ico">🧾</span>批量粘贴(多行)</h2>
+      <div class="desc">直接粘贴多行账号,每行一个,格式同上</div>
+      <div class="field">
+        <textarea id="rTextarea" placeholder="a@x.com----Pw1!----JBSWY3DPEHPK3PXP&#10;b@x.com----Pw2!----ABCDEFGH234567"></textarea>
+      </div>
+      <div class="actions">
+        <button class="btn violet" id="rPasteBtn">批量提交</button>
+      </div>
+      <p class="feedback" id="rPasteFeedback"></p>
+    </div>
+
+    <div class="card">
+      <h2><span class="ico">📋</span>2FA 更换任务</h2>
+      <div class="stats" id="rotateStats"></div>
+      <div class="actions" style="margin: 0 0 14px 0;">
+        <button class="btn ghost" id="rExportBtn">导出成功结果(邮箱----密码----新2FA)</button>
+      </div>
+      <div class="task-list" id="rotateTaskList"></div>
+    </div>
+  </div>
+
+  <!-- ============ Cockpit 导出 ============ -->
+  <div class="panel" id="panel-cockpit">
+    <div class="card">
+      <h2><span class="ico">🚀</span>导出 Cockpit JSON</h2>
+      <div class="desc">复用 toSub2 完成 Codex OAuth 授权，导出 Cockpit Tools 可直接导入的 JSON（含 id_token / access_token / refresh_token）</div>
+      <div class="form-grid">
+        <div class="field">
+          <label>邮箱</label>
+          <input id="c_email" type="email" placeholder="account@example.com" autocomplete="off">
+        </div>
+        <div class="field">
+          <label>密码</label>
+          <input id="c_password" type="password" placeholder="账号密码" autocomplete="off">
+        </div>
+        <div class="field full">
+          <label>2FA 密钥(TOTP Base32)</label>
+          <input id="c_totp" type="text" placeholder="JBSWY3DPEHPK3PXP" autocomplete="off">
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="cSubmitBtn">提交导出任务</button>
+        <button class="btn ghost" id="cImportBtn">导入 txt(一行一号)</button>
+        <input type="file" id="cFileInput" accept=".txt" style="display:none;">
+      </div>
+      <p class="feedback" id="cFeedback"></p>
+      <div class="fmt-hint">
+        单号格式: <b>邮箱----密码----2FA密钥</b>（一行一个）<br>
+        仅支持已完成手机号绑定的账号；未绑定账号会被上游要求短信验证而失败。生成的 JSON 含登录令牌，请妥善保管、勿分享。
+      </div>
+    </div>
+
+    <div class="card">
+      <h2><span class="ico">🧾</span>批量粘贴(多行)</h2>
+      <div class="desc">直接粘贴多行账号，每行一个，格式同上</div>
+      <div class="field">
+        <textarea id="cTextarea" placeholder="a@x.com----Pw1!----JBSWY3DPEHPK3PXP&#10;b@x.com----Pw2!----ABCDEFGH234567"></textarea>
+      </div>
+      <div class="actions">
+        <button class="btn violet" id="cPasteBtn">批量提交</button>
+      </div>
+      <p class="feedback" id="cPasteFeedback"></p>
+    </div>
+
+    <div class="card">
+      <h2><span class="ico">📋</span>Cockpit 导出任务</h2>
+      <div class="stats" id="cockpitStats"></div>
+      <div class="actions" style="margin: 0 0 14px 0;">
+        <button class="btn ghost" id="cExportBtn">导出全部成功(JSON)</button>
+        <button class="btn ghost" id="cRetryBtn">重试全部失败</button>
+      </div>
+      <div class="task-list" id="cockpitTaskList"></div>
+    </div>
+  </div>
+
+  <!-- ============ 退出所有登录 ============ -->
+  <div class="panel" id="panel-logout">
+    <div class="card">
+      <h2><span class="ico">🚪</span>退出所有登录</h2>
+      <div class="desc">协议登录账号后调用「退出所有设备」接口，一次性撤销该账号在所有设备上的登录会话</div>
+      <div class="form-grid">
+        <div class="field">
+          <label>邮箱</label>
+          <input id="l_email" type="email" placeholder="account@example.com" autocomplete="off">
+        </div>
+        <div class="field">
+          <label>密码</label>
+          <input id="l_password" type="password" placeholder="账号密码" autocomplete="off">
+        </div>
+        <div class="field full">
+          <label>2FA 密钥(TOTP Base32)</label>
+          <input id="l_totp" type="text" placeholder="JBSWY3DPEHPK3PXP" autocomplete="off">
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="lSubmitBtn">提交退出任务</button>
+        <button class="btn ghost" id="lImportBtn">导入 txt(一行一号)</button>
+        <input type="file" id="lFileInput" accept=".txt" style="display:none;">
+      </div>
+      <p class="feedback" id="lFeedback"></p>
+      <div class="fmt-hint">
+        单号格式: <b>邮箱----密码----2FA密钥</b>（一行一个）<br>
+        提交后会新建一个临时会话完成退出，该账号所有设备上的登录会话都会被撤销（其他设备最多约 30 分钟内掉线）。
+      </div>
+    </div>
+
+    <div class="card">
+      <h2><span class="ico">🧾</span>批量粘贴(多行)</h2>
+      <div class="desc">直接粘贴多行账号，每行一个，格式同上</div>
+      <div class="field">
+        <textarea id="lTextarea" placeholder="a@x.com----Pw1!----JBSWY3DPEHPK3PXP&#10;b@x.com----Pw2!----ABCDEFGH234567"></textarea>
+      </div>
+      <div class="actions">
+        <button class="btn violet" id="lPasteBtn">批量提交</button>
+      </div>
+      <p class="feedback" id="lPasteFeedback"></p>
+    </div>
+
+    <div class="card">
+      <h2><span class="ico">📋</span>退出登录任务</h2>
+      <div class="stats" id="logoutStats"></div>
+      <div class="actions" style="margin: 0 0 14px 0;">
+        <button class="btn ghost" id="lRetryBtn">重试全部失败</button>
+      </div>
+      <div class="task-list" id="logoutTaskList"></div>
+    </div>
+  </div>
+
+  <!-- ============ 配置 ============ -->
+  <div class="panel" id="panel-config">
+    <div class="card">
+      <h2><span class="ico">⚙️</span>当前配置</h2>
+      <div class="desc">配置来自 config.json，改完后需重启服务生效</div>
+      <div class="config-list" id="configList">
+        <div class="empty">加载中...</div>
+      </div>
+      <div class="fmt-hint" style="margin-top:14px;">
+        迁移到新电脑时：修改项目根目录的 <b>config.json</b>，把 <b>to_sub2_dir</b>、<b>rotate_dir</b>、<b>rebind_script</b> 改成新电脑的实际路径即可。<b>proxy</b> 默认 <b>auto</b>：自动依次读取环境变量、系统代理或本机常见代理端口；也可填 <b>socks5h://127.0.0.1:7897</b> 等固定地址，或填 <b>direct</b> 强制直连。
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let timer = null;
+
+/* ---------- 页签切换 ---------- */
+document.querySelectorAll('.tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    tab.classList.add('active');
+    $('panel-' + tab.dataset.tab).classList.add('active');
+  });
+});
+
+/* ---------- 工具函数 ---------- */
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+const BADGE = { queued: '排队中', running: '运行中', success: '成功', failed: '失败', awaiting_code: '待填码' };
+function badge(status) {
+  return `<span class="badge ${status}">${BADGE[status] || status}</span>`;
+}
+function renderStats(el, tasks) {
+  const c = { total: tasks.length, running: 0, queued: 0, success: 0, failed: 0, awaiting_code: 0 };
+  tasks.forEach(t => { if (c[t.status] !== undefined) c[t.status]++; });
+  el.innerHTML = `
+    <div class="stat total"><div class="num">${c.total}</div><div class="lbl">总计</div></div>
+    <div class="stat running"><div class="num">${c.running}</div><div class="lbl">运行中</div></div>
+    <div class="stat queued"><div class="num">${c.queued}</div><div class="lbl">排队</div></div>
+    <div class="stat awaiting_code"><div class="num">${c.awaiting_code}</div><div class="lbl">待填码</div></div>
+    <div class="stat success"><div class="num">${c.success}</div><div class="lbl">成功</div></div>
+    <div class="stat failed"><div class="num">${c.failed}</div><div class="lbl">失败</div></div>`;
+}
+async function readLines(file) {
+  const text = await file.text();
+  return text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
+}
+async function download(text, name) {
+  const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/* ============ 邮箱换绑 ============ */
+function renderRebind(tasks) {
+  const list = $('taskList');
+  renderStats($('rebindStats'), tasks);
+  if (!tasks.length) { list.innerHTML = '<div class="empty">还没有任务</div>'; return; }
+  list.innerHTML = tasks.map(t => {
+    let detail = '', cls = '';
+    if (t.status === 'running' || t.status === 'queued') {
+      detail = t.step || '处理中...';
+    } else if (t.status === 'awaiting_code') {
+      detail = t.message || '验证码已发到新邮箱，请填入验证码';
+      if (t.raw_code) detail += ` <span style="color:#4a5164;">(原错误码:${esc(t.raw_code)})</span>`;
+      cls = 'await';
+    } else if (t.status === 'success') {
+      detail = `换绑成功: ${esc(t.new_email)}`;
+      cls = 'ok';
+    } else {
+      detail = t.message || '失败';
+      if (t.raw_code) detail += ` <span style="color:#4a5164;">(原错误码:${esc(t.raw_code)})</span>`;
+      cls = 'err';
+    }
+    let extra = '';
+    if (t.status === 'awaiting_code') {
+      extra = `
+        <div class="code-input-row">
+          <input type="text" maxlength="6" placeholder="6 位验证码" id="code_${t.id}" inputmode="numeric">
+          <button class="copy-btn" onclick="submitCode('${t.id}')">确认</button>
+        </div>`;
+    } else if (t.status === 'success') {
+      extra = `<button class="copy-btn" onclick="copyBundle('${t.id}')">复制</button>`;
+    }
+    return `
+      <div class="task" data-id="${t.id}">
+        ${badge(t.status)}
+        <div class="info">
+          <div class="emails">${esc(t.old_email)} <span class="arrow">→</span> ${esc(t.new_email)}</div>
+          <div class="detail ${cls}">${detail}</div>
+          ${extra}
+        </div>
+      </div>`;
+  }).join('');
+}
+
+window.submitCode = async function(id) {
+  const input = $('code_' + id);
+  const code = (input?.value || '').trim();
+  if (!/^\d{6}$/.test(code)) { alert('请输入 6 位数字验证码'); return; }
+  try {
+    const r = await fetch('/api/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ task_id: id, code }) });
+    const data = await r.json();
+    if (r.ok) { refreshRebind(); }
+    else { alert(data.message || '验证码校验失败'); refreshRebind(); }
+  } catch (e) { alert('网络错误'); }
+};
+
+async function refreshRebind() {
+  try {
+    const r = await fetch('/api/tasks');
+    const data = await r.json();
+    renderRebind(data.tasks || []);
+  } catch (e) {}
+}
+
+async function submitRebind() {
+  const mailMode = document.querySelector('input[name="mail_mode"]:checked')?.value || 'auto';
+  const payload = {
+    old_email: $('old_email').value.trim(),
+    password: $('password').value,
+    totp_secret: $('totp').value.trim(),
+    new_email: $('new_email').value.trim(),
+    new_client_id: $('client_id').value.trim(),
+    new_refresh_token: $('refresh_token').value.trim(),
+    mail_mode: mailMode,
+  };
+  const fb = $('feedback');
+  if (!payload.old_email || !payload.password || !payload.totp_secret || !payload.new_email) {
+    fb.textContent = '请填写旧邮箱/密码/TOTP/新邮箱'; fb.classList.add('error'); return;
+  }
+  if (mailMode === 'auto' && (!payload.new_client_id || !payload.new_refresh_token)) {
+    fb.textContent = '自动接码模式需要填写新邮箱 clientId 和 refreshToken'; fb.classList.add('error'); return;
+  }
+  fb.textContent = '提交中...'; fb.classList.remove('error');
+  const btn = $('submitBtn'); btn.disabled = true;
+  try {
+    const r = await fetch('/api/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    if (r.ok) {
+      fb.textContent = '已提交,任务进入队列'; fb.classList.add('ok');
+      $('old_email').value = ''; $('password').value = ''; $('totp').value = '';
+      refreshRebind();
+    } else {
+      const e = await r.json(); fb.textContent = e.error || '提交失败'; fb.classList.add('error');
+    }
+  } catch (e) { fb.textContent = '网络错误'; fb.classList.add('error'); }
+  finally { btn.disabled = false; }
+}
+
+window.copyBundle = async function(id) {
+  try {
+    const r = await fetch('/api/tasks');
+    const data = await r.json();
+    const t = (data.tasks || []).find(x => x.id === id);
+    if (!t) return;
+    const text = `邮箱：${t.new_email}\n密码：${t.password || ''}\n2FA 密钥：${t.totp_secret || ''}\n旧邮箱：${t.old_email}`;
+    await navigator.clipboard.writeText(text);
+  } catch (e) {}
+};
+
+$('submitBtn').addEventListener('click', submitRebind);
+
+$('pairedBtn').addEventListener('click', async () => {
+  const oldFile = $('oldFile').files[0], newFile = $('newFile').files[0];
+  const fb = $('pairedFeedback');
+  if (!oldFile || !newFile) { fb.textContent = '请同时选择两个文件'; fb.classList.add('error'); return; }
+  const oldLines = await readLines(oldFile), newLines = await readLines(newFile);
+  if (oldLines.length !== newLines.length) {
+    fb.textContent = `两个文件行数不一致:旧账号 ${oldLines.length} 行,新邮箱 ${newLines.length} 行`; fb.classList.add('error'); return;
+  }
+  const mailMode = document.querySelector('input[name="paired_mail_mode"]:checked')?.value || 'auto';
+  fb.textContent = '配对提交中...'; fb.classList.remove('error');
+  try {
+    const r = await fetch('/api/submit_paired', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ old_lines: oldLines, new_lines: newLines, mail_mode: mailMode }) });
+    const data = await r.json();
+    if (r.ok) { fb.textContent = `已配对导入 ${data.count} 个任务（${mailMode === 'auto' ? '自动接码' : '手动填码'}）`; fb.classList.add('ok'); $('oldFile').value = ''; $('newFile').value = ''; refreshRebind(); }
+    else { fb.textContent = data.error || '配对导入失败'; fb.classList.add('error'); }
+  } catch (e) { fb.textContent = '网络错误'; fb.classList.add('error'); }
+});
+
+$('exportBtn').addEventListener('click', async () => {
+  try {
+    const r = await fetch('/api/export'); const data = await r.json();
+    if (!data.text) { const fb = $('feedback'); fb.textContent = '还没有成功任务可导出'; fb.classList.add('error'); return; }
+    let copied = false; try { await navigator.clipboard.writeText(data.text); copied = true; } catch (e) {}
+    await download(data.text, `换绑成功结果-${new Date().toISOString().slice(0,10)}.txt`);
+    const fb = $('feedback'); fb.textContent = `已导出 ${data.count} 条` + (copied ? '，已复制到剪贴板' : ''); fb.classList.add('ok');
+  } catch (e) { const fb = $('feedback'); fb.textContent = '导出失败'; fb.classList.add('error'); }
+});
+
+$('importBtn').addEventListener('click', () => $('fileInput').click());
+$('fileInput').addEventListener('change', async (e) => {
+  const file = e.target.files[0]; if (!file) return;
+  const lines = await readLines(file);
+  const tasks = [], errors = [];
+  lines.forEach((line, i) => {
+    const parts = line.split('----').map(p => p.trim());
+    if (parts.length === 6) {
+      const [old_email, password, totp, new_email, client_id, refresh_token] = parts;
+      tasks.push({ old_email, password, totp_secret: totp, new_email, new_client_id: client_id, new_refresh_token: refresh_token });
+    } else if (parts.length === 4) {
+      const [old_email, password, totp, new_email] = parts;
+      tasks.push({ old_email, password, totp_secret: totp, new_email, new_client_id: '', new_refresh_token: '' });
+    } else errors.push(`第 ${i + 1} 行字段数不对(${parts.length} 段)`);
+  });
+  const fb = $('feedback');
+  if (!tasks.length) { fb.textContent = '没有解析到有效任务: ' + (errors[0] || '文件为空'); fb.classList.add('error'); return; }
+  try {
+    const r = await fetch('/api/submit_batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tasks }) });
+    const data = await r.json();
+    fb.textContent = `已导入 ${data.count} 个任务${errors.length ? '（' + errors.length + ' 行有误已跳过）' : ''}`; fb.classList.add('ok'); refreshRebind();
+  } catch (err) { fb.textContent = '批量提交失败'; fb.classList.add('error'); }
+  e.target.value = '';
+});
+
+/* ============ 2FA 更换 ============ */
+function renderRotate(tasks) {
+  const list = $('rotateTaskList');
+  renderStats($('rotateStats'), tasks);
+  if (!tasks.length) { list.innerHTML = '<div class="empty">还没有任务</div>'; return; }
+  list.innerHTML = tasks.map(t => {
+    let detail = '', cls = '';
+    if (t.status === 'running' || t.status === 'queued') {
+      detail = t.step || '处理中...';
+    } else if (t.status === 'success') {
+      detail = `新 2FA: ${esc(t.new_secret || '')}`;
+      cls = 'ok';
+    } else {
+      detail = t.message || '失败';
+      cls = 'err';
+    }
+    const copyBtn = t.status === 'success'
+      ? `<button class="copy-btn" onclick="copyRotate('${t.id}')">复制新2FA</button>` : '';
+    return `
+      <div class="task" data-id="${t.id}">
+        ${badge(t.status)}
+        <div class="info">
+          <div class="emails">${esc(t.email)}</div>
+          <div class="detail ${cls} mono">${detail}</div>
+        </div>
+        ${copyBtn}
+      </div>`;
+  }).join('');
+}
+
+async function refreshRotate() {
+  try {
+    const r = await fetch('/api/rotate/tasks');
+    const data = await r.json();
+    renderRotate(data.tasks || []);
+  } catch (e) {}
+}
+
+window.copyRotate = async function(id) {
+  try {
+    const r = await fetch('/api/rotate/tasks');
+    const data = await r.json();
+    const t = (data.tasks || []).find(x => x.id === id);
+    if (!t) return;
+    await navigator.clipboard.writeText(`${t.email}----${t.password}----${t.new_secret}`);
+  } catch (e) {}
+};
+
+function parseRotateLine(line, i) {
+  const parts = line.split('----').map(p => p.trim());
+  if (parts.length !== 3) return { err: `第 ${i + 1} 行字段数不对(${parts.length} 段,应为 3 段)` };
+  return { email: parts[0], password: parts[1], totp_secret: parts[2] };
+}
+
+$('rSubmitBtn').addEventListener('click', async () => {
+  const payload = {
+    email: $('r_email').value.trim(),
+    password: $('r_password').value,
+    totp_secret: $('r_totp').value.trim(),
+  };
+  const fb = $('rFeedback');
+  if (!payload.email || !payload.password || !payload.totp_secret) { fb.textContent = '请填写所有字段'; fb.classList.add('error'); return; }
+  fb.textContent = '提交中...'; fb.classList.remove('error');
+  const btn = $('rSubmitBtn'); btn.disabled = true;
+  try {
+    const r = await fetch('/api/rotate/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    if (r.ok) { fb.textContent = '已提交,任务进入队列'; fb.classList.add('ok'); $('r_email').value = ''; $('r_password').value = ''; $('r_totp').value = ''; refreshRotate(); }
+    else { const e = await r.json(); fb.textContent = e.error || '提交失败'; fb.classList.add('error'); }
+  } catch (e) { fb.textContent = '网络错误'; fb.classList.add('error'); }
+  finally { btn.disabled = false; }
+});
+
+$('rPasteBtn').addEventListener('click', async () => {
+  const text = $('rTextarea').value;
+  const fb = $('rPasteFeedback');
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
+  if (!lines.length) { fb.textContent = '请粘贴账号'; fb.classList.add('error'); return; }
+  const tasks = [], errors = [];
+  lines.forEach((line, i) => {
+    const r = parseRotateLine(line, i);
+    if (r.err) errors.push(r.err); else tasks.push(r);
+  });
+  if (!tasks.length) { fb.textContent = '没有有效账号: ' + (errors[0] || ''); fb.classList.add('error'); return; }
+  fb.textContent = '批量提交中...'; fb.classList.remove('error');
+  try {
+    const r = await fetch('/api/rotate/submit_batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tasks }) });
+    const data = await r.json();
+    fb.textContent = `已提交 ${data.count} 个任务${errors.length ? '（' + errors.length + ' 行有误已跳过）' : ''}`; fb.classList.add('ok');
+    $('rTextarea').value = ''; refreshRotate();
+  } catch (e) { fb.textContent = '批量提交失败'; fb.classList.add('error'); }
+});
+
+$('rImportBtn').addEventListener('click', () => $('rFileInput').click());
+$('rFileInput').addEventListener('change', async (e) => {
+  const file = e.target.files[0]; if (!file) return;
+  const lines = await readLines(file);
+  const tasks = [], errors = [];
+  lines.forEach((line, i) => {
+    const r = parseRotateLine(line, i);
+    if (r.err) errors.push(r.err); else tasks.push(r);
+  });
+  const fb = $('rFeedback');
+  if (!tasks.length) { fb.textContent = '没有有效账号: ' + (errors[0] || '文件为空'); fb.classList.add('error'); return; }
+  try {
+    const r = await fetch('/api/rotate/submit_batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tasks }) });
+    const data = await r.json();
+    fb.textContent = `已导入 ${data.count} 个任务${errors.length ? '（' + errors.length + ' 行有误已跳过）' : ''}`; fb.classList.add('ok'); refreshRotate();
+  } catch (err) { fb.textContent = '批量提交失败'; fb.classList.add('error'); }
+  e.target.value = '';
+});
+
+$('rExportBtn').addEventListener('click', async () => {
+  try {
+    const r = await fetch('/api/rotate/export'); const data = await r.json();
+    if (!data.text) { const fb = $('rFeedback'); fb.textContent = '还没有成功任务可导出'; fb.classList.add('error'); return; }
+    let copied = false; try { await navigator.clipboard.writeText(data.text); copied = true; } catch (e) {}
+    await download(data.text, `2FA更换成功-${new Date().toISOString().slice(0,10)}.txt`);
+    const fb = $('rFeedback'); fb.textContent = `已导出 ${data.count} 条` + (copied ? '，已复制到剪贴板' : ''); fb.classList.add('ok');
+  } catch (e) { const fb = $('rFeedback'); fb.textContent = '导出失败'; fb.classList.add('error'); }
+});
+
+/* ============ Cockpit 导出 ============ */
+function renderCockpit(tasks) {
+  const list = $('cockpitTaskList');
+  renderStats($('cockpitStats'), tasks);
+  if (!tasks.length) { list.innerHTML = '<div class="empty">还没有任务</div>'; return; }
+  list.innerHTML = tasks.map(t => {
+    let detail = '', cls = '';
+    if (t.status === 'running' || t.status === 'queued') {
+      detail = t.step || '处理中...';
+    } else if (t.status === 'success') {
+      detail = t.message || 'Cockpit JSON 已生成';
+      cls = 'ok';
+    } else {
+      detail = t.message || '失败';
+      cls = 'err';
+    }
+    const extra = t.status === 'success'
+      ? `<button class="copy-btn" onclick="downloadCockpit('${t.id}')">下载 JSON</button>
+         <button class="copy-btn" style="margin-left:6px;" onclick="copyCockpit('${t.id}')">复制 JSON</button>`
+      : (t.status === 'failed' ? `<button class="copy-btn" onclick="retryCockpit('${t.id}')">重试提取</button>` : '');
+    return `
+      <div class="task" data-id="${t.id}">
+        ${badge(t.status)}
+        <div class="info">
+          <div class="emails">${esc(t.email)}</div>
+          <div class="detail ${cls}">${esc(detail)}</div>
+        </div>
+        ${extra}
+      </div>`;
+  }).join('');
+}
+
+async function refreshCockpit() {
+  try {
+    const r = await fetch('/api/cockpit/tasks');
+    const data = await r.json();
+    renderCockpit(data.tasks || []);
+  } catch (e) {}
+}
+
+window.downloadCockpit = async function(id) {
+  try {
+    const r = await fetch('/api/cockpit/export?task_id=' + encodeURIComponent(id));
+    const data = await r.json();
+    if (!r.ok || !data.text) { alert(data.error || '导出失败'); return; }
+    await download(data.text, data.filename || 'cockpit-account.json');
+  } catch (e) { alert('下载失败'); }
+};
+
+window.retryCockpit = async function(id) {
+  try {
+    const r = await fetch('/api/cockpit/retry', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ task_id: id })
+    });
+    const data = await r.json();
+    if (!r.ok) { alert(data.error || '重试失败'); return; }
+    refreshCockpit();
+  } catch (e) { alert('重试请求失败'); }
+};
+
+window.copyCockpit = async function(id) {
+  try {
+    const r = await fetch('/api/cockpit/export?task_id=' + encodeURIComponent(id));
+    const data = await r.json();
+    if (!r.ok || !data.text) { alert(data.error || '导出失败'); return; }
+    await navigator.clipboard.writeText(data.text);
+  } catch (e) { alert('复制失败'); }
+};
+
+$('cSubmitBtn').addEventListener('click', async () => {
+  const payload = {
+    email: $('c_email').value.trim(),
+    password: $('c_password').value,
+    totp_secret: $('c_totp').value.trim(),
+  };
+  const fb = $('cFeedback');
+  if (!payload.email || !payload.password || !payload.totp_secret) { fb.textContent = '请填写所有字段'; fb.classList.add('error'); return; }
+  fb.textContent = '提交中...'; fb.classList.remove('error');
+  const btn = $('cSubmitBtn'); btn.disabled = true;
+  try {
+    const r = await fetch('/api/cockpit/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    if (r.ok) { fb.textContent = '已提交，任务进入队列'; fb.classList.add('ok'); $('c_email').value = ''; $('c_password').value = ''; $('c_totp').value = ''; refreshCockpit(); }
+    else { const e = await r.json(); fb.textContent = e.error || '提交失败'; fb.classList.add('error'); }
+  } catch (e) { fb.textContent = '网络错误'; fb.classList.add('error'); }
+  finally { btn.disabled = false; }
+});
+
+$('cPasteBtn').addEventListener('click', async () => {
+  const text = $('cTextarea').value;
+  const fb = $('cPasteFeedback');
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
+  if (!lines.length) { fb.textContent = '请粘贴账号'; fb.classList.add('error'); return; }
+  const tasks = [], errors = [];
+  lines.forEach((line, i) => {
+    const r = parseRotateLine(line, i);
+    if (r.err) errors.push(r.err); else tasks.push(r);
+  });
+  if (!tasks.length) { fb.textContent = '没有有效账号: ' + (errors[0] || ''); fb.classList.add('error'); return; }
+  fb.textContent = '批量提交中...'; fb.classList.remove('error');
+  try {
+    const r = await fetch('/api/cockpit/submit_batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tasks }) });
+    const data = await r.json();
+    fb.textContent = `已提交 ${data.count} 个任务${errors.length ? '（' + errors.length + ' 行有误已跳过）' : ''}`; fb.classList.add('ok');
+    $('cTextarea').value = ''; refreshCockpit();
+  } catch (e) { fb.textContent = '批量提交失败'; fb.classList.add('error'); }
+});
+
+$('cImportBtn').addEventListener('click', () => $('cFileInput').click());
+$('cFileInput').addEventListener('change', async (e) => {
+  const file = e.target.files[0]; if (!file) return;
+  const lines = await readLines(file);
+  const tasks = [], errors = [];
+  lines.forEach((line, i) => {
+    const r = parseRotateLine(line, i);
+    if (r.err) errors.push(r.err); else tasks.push(r);
+  });
+  const fb = $('cFeedback');
+  if (!tasks.length) { fb.textContent = '没有有效账号: ' + (errors[0] || '文件为空'); fb.classList.add('error'); return; }
+  try {
+    const r = await fetch('/api/cockpit/submit_batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tasks }) });
+    const data = await r.json();
+    fb.textContent = `已导入 ${data.count} 个任务${errors.length ? '（' + errors.length + ' 行有误已跳过）' : ''}`; fb.classList.add('ok'); refreshCockpit();
+  } catch (err) { fb.textContent = '批量提交失败'; fb.classList.add('error'); }
+  e.target.value = '';
+});
+
+$('cRetryBtn').addEventListener('click', async () => {
+  const fb = $('cFeedback');
+  try {
+    const r = await fetch('/api/cockpit/retry', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ all_failed: true })
+    });
+    const data = await r.json();
+    if (!r.ok) { fb.textContent = data.error || '没有可重试的失败任务'; fb.classList.add('error'); return; }
+    fb.textContent = `已重新提交 ${data.count} 个失败任务，正在重试提取`; fb.classList.add('ok');
+    refreshCockpit();
+  } catch (e) { fb.textContent = '重试请求失败'; fb.classList.add('error'); }
+});
+
+$('cExportBtn').addEventListener('click', async () => {
+  try {
+    const r = await fetch('/api/cockpit/export'); const data = await r.json();
+    if (!r.ok || !data.text) { const fb = $('cFeedback'); fb.textContent = data.error || '还没有成功任务可导出'; fb.classList.add('error'); return; }
+    await download(data.text, data.filename || 'cockpit-accounts.json');
+    const fb = $('cFeedback'); fb.textContent = `已导出 ${data.count} 个账号的 Cockpit JSON`; fb.classList.add('ok');
+  } catch (e) { const fb = $('cFeedback'); fb.textContent = '导出失败'; fb.classList.add('error'); }
+});
+
+/* ============ 退出所有登录 ============ */
+function renderLogout(tasks) {
+  const list = $('logoutTaskList');
+  renderStats($('logoutStats'), tasks);
+  if (!tasks.length) { list.innerHTML = '<div class="empty">还没有任务</div>'; return; }
+  list.innerHTML = tasks.map(t => {
+    let detail = '', cls = '';
+    if (t.status === 'running' || t.status === 'queued') {
+      detail = t.step || '处理中...';
+    } else if (t.status === 'success') {
+      detail = t.message || '已退出所有登录';
+      cls = 'ok';
+    } else {
+      detail = t.message || '失败';
+      cls = 'err';
+    }
+    const extra = t.status === 'failed'
+      ? `<button class="copy-btn" onclick="retryLogout('${t.id}')">重试</button>` : '';
+    return `
+      <div class="task" data-id="${t.id}">
+        ${badge(t.status)}
+        <div class="info">
+          <div class="emails">${esc(t.email)}</div>
+          <div class="detail ${cls}">${esc(detail)}</div>
+        </div>
+        ${extra}
+      </div>`;
+  }).join('');
+}
+
+async function refreshLogout() {
+  try {
+    const r = await fetch('/api/logout/tasks');
+    const data = await r.json();
+    renderLogout(data.tasks || []);
+  } catch (e) {}
+}
+
+window.retryLogout = async function(id) {
+  try {
+    const r = await fetch('/api/logout/retry', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ task_id: id })
+    });
+    const data = await r.json();
+    if (!r.ok) { alert(data.error || '重试失败'); return; }
+    refreshLogout();
+  } catch (e) { alert('重试请求失败'); }
+};
+
+$('lSubmitBtn').addEventListener('click', async () => {
+  const payload = {
+    email: $('l_email').value.trim(),
+    password: $('l_password').value,
+    totp_secret: $('l_totp').value.trim(),
+  };
+  const fb = $('lFeedback');
+  if (!payload.email || !payload.password || !payload.totp_secret) { fb.textContent = '请填写所有字段'; fb.classList.add('error'); return; }
+  fb.textContent = '提交中...'; fb.classList.remove('error');
+  const btn = $('lSubmitBtn'); btn.disabled = true;
+  try {
+    const r = await fetch('/api/logout/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    if (r.ok) { fb.textContent = '已提交，任务进入队列'; fb.classList.add('ok'); $('l_email').value = ''; $('l_password').value = ''; $('l_totp').value = ''; refreshLogout(); }
+    else { const e = await r.json(); fb.textContent = e.error || '提交失败'; fb.classList.add('error'); }
+  } catch (e) { fb.textContent = '网络错误'; fb.classList.add('error'); }
+  finally { btn.disabled = false; }
+});
+
+$('lPasteBtn').addEventListener('click', async () => {
+  const text = $('lTextarea').value;
+  const fb = $('lPasteFeedback');
+  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
+  if (!lines.length) { fb.textContent = '请粘贴账号'; fb.classList.add('error'); return; }
+  const tasks = [], errors = [];
+  lines.forEach((line, i) => {
+    const r = parseRotateLine(line, i);
+    if (r.err) errors.push(r.err); else tasks.push(r);
+  });
+  if (!tasks.length) { fb.textContent = '没有有效账号: ' + (errors[0] || ''); fb.classList.add('error'); return; }
+  fb.textContent = '批量提交中...'; fb.classList.remove('error');
+  try {
+    const r = await fetch('/api/logout/submit_batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tasks }) });
+    const data = await r.json();
+    fb.textContent = `已提交 ${data.count} 个任务${errors.length ? '（' + errors.length + ' 行有误已跳过）' : ''}`; fb.classList.add('ok');
+    $('lTextarea').value = ''; refreshLogout();
+  } catch (e) { fb.textContent = '批量提交失败'; fb.classList.add('error'); }
+});
+
+$('lImportBtn').addEventListener('click', () => $('lFileInput').click());
+$('lFileInput').addEventListener('change', async (e) => {
+  const file = e.target.files[0]; if (!file) return;
+  const lines = await readLines(file);
+  const tasks = [], errors = [];
+  lines.forEach((line, i) => {
+    const r = parseRotateLine(line, i);
+    if (r.err) errors.push(r.err); else tasks.push(r);
+  });
+  const fb = $('lFeedback');
+  if (!tasks.length) { fb.textContent = '没有有效账号: ' + (errors[0] || '文件为空'); fb.classList.add('error'); return; }
+  try {
+    const r = await fetch('/api/logout/submit_batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tasks }) });
+    const data = await r.json();
+    fb.textContent = `已导入 ${data.count} 个任务${errors.length ? '（' + errors.length + ' 行有误已跳过）' : ''}`; fb.classList.add('ok'); refreshLogout();
+  } catch (err) { fb.textContent = '批量提交失败'; fb.classList.add('error'); }
+  e.target.value = '';
+});
+
+$('lRetryBtn').addEventListener('click', async () => {
+  const fb = $('lFeedback');
+  try {
+    const r = await fetch('/api/logout/retry', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ all_failed: true })
+    });
+    const data = await r.json();
+    if (!r.ok) { fb.textContent = data.error || '没有可重试的失败任务'; fb.classList.add('error'); return; }
+    fb.textContent = `已重新提交 ${data.count} 个失败任务`; fb.classList.add('ok');
+    refreshLogout();
+  } catch (e) { fb.textContent = '重试请求失败'; fb.classList.add('error'); }
+});
+
+/* ---------- 接码模式切换 ---------- */
+function toggleMailMode() {
+  const mode = document.querySelector('input[name="mail_mode"]:checked')?.value || 'auto';
+  const manual = mode === 'manual';
+  $('clientField').style.display = manual ? 'none' : '';
+  $('tokenField').style.display = manual ? 'none' : '';
+}
+document.querySelectorAll('input[name="mail_mode"]').forEach(r => r.addEventListener('change', toggleMailMode));
+
+/* ---------- 配置面板 ---------- */
+async function refreshConfig() {
+  try {
+    const r = await fetch('/api/config');
+    const c = await r.json();
+    const items = [
+      ['代理 (proxy)', (c.proxy || '') + (c.proxy_effective ? (String(c.proxy).toLowerCase() === 'auto' || !c.proxy ? ` → ${c.proxy_effective}（${c.proxy_source || ''}）` : '') : '') || '直连'],
+      ['toSub2 目录', c.to_sub2_dir || ''],
+      ['2FA 脚本目录', c.rotate_dir || ''],
+      ['最大并行', c.max_parallel || ''],
+      ['端口', c.port || ''],
+    ];
+    $('configList').innerHTML = items.map(([k, v]) =>
+      `<div class="config-item"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`
+    ).join('');
+  } catch (e) {}
+}
+
+/* ---------- 轮询 ---------- */
+async function refreshAll() { refreshRebind(); refreshRotate(); refreshCockpit(); refreshLogout(); refreshConfig(); }
+refreshAll();
+toggleMailMode();
+timer = setInterval(refreshAll, 2000);
+</script>
+</body>
+</html>

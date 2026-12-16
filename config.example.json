@@ -1,0 +1,14 @@
+{
+  "proxy": "auto",
+  "to_sub2_dir": "extras/toSub2",
+  "rotate_dir": "extras/rotate-2fa",
+  "rebind_script": "extras/toSub2/rebind-tosub2.mjs",
+  "port": 8000,
+  "max_parallel": 5,
+  "mail_server": "https://mail.leadbee.cn",
+  "mail_accounts_file": "accounts.txt",
+  "mail_folder": "inbox",
+  "mail_wait_seconds": 180,
+  "mail_poll_seconds": 5,
+  "cockpit_output_dir": "work/cockpit"
+}

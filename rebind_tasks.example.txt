@@ -1,0 +1,4 @@
+# 旧账号文件：一行一个旧账号，格式为 旧邮箱----密码----TOTP密钥
+# 复制为 rebind_tasks.txt 后把示例替换成真实账号；rebind_tasks.txt 已在 .gitignore 中，不会被提交。
+old1@example.com----password1----JBSWY3DPEHPK3PXP
+old2@example.com----password2----ABCDEFGH234567

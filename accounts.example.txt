@@ -1,0 +1,4 @@
+# 新邮箱凭证文件：一行一个新邮箱，格式为 新邮箱----邮箱密码----clientId----refreshToken
+# 复制为 accounts.txt 后把示例替换成真实凭证；accounts.txt 已在 .gitignore 中，不会被提交。
+new1@outlook.com----mail-password-1----00000000-0000-0000-0000-000000000000----M.C532_SN1.0.U.MsaArtifacts.example-refresh-token-1
+new2@outlook.com----mail-password-2----00000000-0000-0000-0000-000000000000----M.C532_SN1.0.U.MsaArtifacts.example-refresh-token-2
