@@ -244,7 +244,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
 .tab .ico,.card h2 .ico{display:block;width:20px;height:20px;flex:none;background:currentColor;mask:var(--glyph) center center/contain no-repeat;font-size:0}
 .tab[data-tab="rebind"],#panel-rebind{--glyph:var(--mail);--heading:"邮箱换绑"}
 .tab[data-tab="rotate"],#panel-rotate{--glyph:var(--mfa);--heading:"2FA 更换"}
-.tab[data-tab="cockpit"],#panel-cockpit{--glyph:var(--export);--heading:"Cockpit 导出"}
+.tab[data-tab="cockpit"],#panel-cockpit{--glyph:var(--export);--heading:"导出中心"}
 .tab[data-tab="logout"],#panel-logout{--glyph:var(--export);--heading:"退出所有登录"}
 .tab[data-tab="doctor"],#panel-doctor{--glyph:var(--mfa);--heading:"环境自检"}
 .tab[data-tab="config"],#panel-config{--glyph:var(--config);--heading:"本地配置"}
@@ -430,6 +430,17 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
 .egress-result b{font-weight:600}
 .export-note{font:400 12.5px/1.7 var(--ui);color:#596781;margin-top:12px}
 .export-note code{font-family:var(--mono);font-size:12px;color:#465679}
+/* ===== 导出中心（Cockpit 授权 + 多格式导出版式） ===== */
+#panel-cockpit>.card{grid-column:auto;grid-row:auto}
+#panel-cockpit>.card.wide{grid-column:1/-1}
+.export-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:15px 22px;align-items:start}
+@media(max-width:900px){.export-pair{grid-template-columns:minmax(0,1fr)}}
+.export-block{min-width:0;background:#f7f8fe;border:1px solid #e5e8f6;border-radius:12px;padding:16px 18px 15px}
+.export-block h3{font:600 14.5px/1.5 var(--ui);color:#1c2843;margin:0 0 4px}
+.export-block .desc{margin:0 0 12px;font-size:12.5px;line-height:1.65;color:var(--muted)}
+.export-block .field{margin-bottom:12px}
+.export-block .actions{margin:0}
+.export-block .feedback:not(:empty){margin-top:10px}
 .export-list{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:0 26px;margin-top:4px}
 @media(max-width:700px){.export-list{grid-template-columns:minmax(0,1fr)}}
 .export-list .row{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);font-size:13px;color:#49566f}
@@ -446,7 +457,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
     <div class="logo">GPT</div>
     <div>
       <h1>ChatGPT 账号运维台</h1>
-      <div class="sub">邮箱换绑 · 2FA 更换 · Cockpit 导出与多格式导出 · 退出所有登录 · 环境自检</div>
+      <div class="sub">邮箱换绑 · 2FA 更换 · 导出中心 · 退出所有登录 · 环境自检</div>
     </div>
     <div class="env">
       <span class="pill">最大并行 <b>5</b></span>
@@ -462,7 +473,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
       <span class="ico">🔐</span> 2FA 更换
     </div>
     <div class="tab" data-tab="cockpit">
-      <span class="ico">🚀</span> Cockpit 导出
+      <span class="ico">📦</span> 导出中心
     </div>
     <div class="tab" data-tab="logout">
       <span class="ico">🚪</span> 退出所有登录
@@ -612,10 +623,10 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
     </div>
   </div>
 
-  <!-- ============ Cockpit 导出 ============ -->
+  <!-- ============ 导出中心（Cockpit 授权导出 + 多格式导出） ============ -->
   <div class="panel" id="panel-cockpit">
     <div class="card">
-      <h2><span class="ico">🚀</span>导出 Cockpit JSON</h2>
+      <h2><span class="ico">🚀</span>Cockpit 授权导出</h2>
       <div class="desc">复用 toSub2 完成 Codex OAuth 授权，导出 Cockpit Tools 可直接导入的 JSON（含 id_token / access_token / refresh_token）</div>
       <div class="form-grid">
         <div class="field">
@@ -655,7 +666,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
       <p class="feedback" id="cPasteFeedback"></p>
     </div>
 
-    <div class="card">
+    <div class="card wide">
       <h2><span class="ico">📋</span>Cockpit 导出任务</h2>
       <div class="stats" id="cockpitStats"></div>
       <div class="actions" style="margin: 0 0 14px 0;">
@@ -665,42 +676,42 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
       <div class="task-list" id="cockpitTaskList"></div>
     </div>
 
-    <!-- ============ 导出中心（已合并到 Cockpit 导出） ============ -->
-    <div class="card">
-      <h2><span class="ico">📦</span>授权文件导出（基于上方 Cockpit 导出成功账号）</h2>
-      <div class="desc">把上方 Cockpit 导出任务里授权成功的账号转换成其他工具可直接导入的格式；导出内容含登录令牌，请妥善保管</div>
-      <div class="form-grid single">
-        <div class="field">
-          <label>导出格式</label>
-          <select id="exFormat"></select>
+    <div class="card wide">
+      <h2><span class="ico">📦</span>多格式导出</h2>
+      <div class="desc">把上方 Cockpit 授权成功的账号，以及其他页签的成功任务，转换成其它工具可直接导入的格式；导出内容含令牌，请妥善保管</div>
+      <div class="export-pair">
+        <div class="export-block">
+          <h3>授权文件导出</h3>
+          <div class="desc">Cockpit Tools / Codex auth.json / Sub2API / CPA / CLIProxyAPI 等</div>
+          <div class="field">
+            <label>导出格式</label>
+            <select id="exFormat"></select>
+          </div>
+          <div class="actions">
+            <button class="btn" id="exGenerateBtn">生成并下载</button>
+            <span class="copy-btn" style="border:none;background:none;cursor:default;" id="exSourceInfo">可用账号：0</span>
+          </div>
+          <p class="feedback" id="exFeedback"></p>
+        </div>
+        <div class="export-block">
+          <h3>素材与任务结果导出</h3>
+          <div class="desc">账号素材、2FA 更换结果、邮箱换绑结果，可用于备份或重新导入</div>
+          <div class="field">
+            <label>导出内容</label>
+            <select id="exMatFormat"></select>
+          </div>
+          <div class="actions">
+            <button class="btn" id="exMatBtn">生成并下载</button>
+            <span class="copy-btn" style="border:none;background:none;cursor:default;" id="exMatInfo">可用来源：0</span>
+          </div>
+          <p class="feedback" id="exMatFeedback"></p>
         </div>
       </div>
-      <div class="actions">
-        <button class="btn" id="exGenerateBtn">生成并下载</button>
-        <span class="copy-btn" style="border:none;background:none;cursor:default;" id="exSourceInfo">可用账号：0</span>
-      </div>
-      <p class="feedback" id="exFeedback"></p>
-      <div class="export-note">支持 Cockpit Tools、Codex 官方 <code>auth.json</code>（多账号 ZIP）、Sub2API v1 导入包、CPA / CLIProxyAPI（JSON / JSONL / 分账号 ZIP）、Session JSON、PAT JSON、纯 refresh_token / access_token 清单。</div>
+      <div class="export-note">支持 Cockpit Tools、Codex 官方 <code>auth.json</code>（多账号 ZIP）、Sub2API v1 导入包、CPA / CLIProxyAPI（JSON / JSONL / 分账号 ZIP）、Session JSON、PAT JSON、纯 refresh_token / access_token 清单，以及素材 TXT / CSV、2FA 与换绑结果。</div>
     </div>
 
-    <div class="card">
-      <h2><span class="ico">📦</span>素材与任务结果导出</h2>
-      <div class="desc">导出各页签已成功任务的素材与结果，可直接用于备份或重新导入其他页签</div>
-      <div class="form-grid single">
-        <div class="field">
-          <label>导出内容</label>
-          <select id="exMatFormat"></select>
-        </div>
-      </div>
-      <div class="actions">
-        <button class="btn" id="exMatBtn">生成并下载</button>
-        <span class="copy-btn" style="border:none;background:none;cursor:default;" id="exMatInfo">可用来源：0</span>
-      </div>
-      <p class="feedback" id="exMatFeedback"></p>
-    </div>
-
-    <div class="card">
-      <h2><span class="ico">📦</span>当前可导出数据概览</h2>
+    <div class="card wide">
+      <h2><span class="ico">📊</span>当前可导出数据概览</h2>
       <div class="desc">各类型成功任务数量，导出前可先确认数据来源</div>
       <div class="export-list" id="exCounts"></div>
     </div>

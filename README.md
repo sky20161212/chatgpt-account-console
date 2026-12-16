@@ -42,7 +42,7 @@
 - **纯本地运行**：后端只用 Python 标准库提供 HTTP 服务，只绑定 `127.0.0.1`，不对外网开放，也不上传任何账号数据。
 - **自动代理出站**：`proxy` 默认 `auto`，自动跟随环境变量 / Windows 系统代理 / 本机 Clash 等常见代理端口，零配置即可用；也可在配置页填入多行代理池按任务轮换。
 - **防风控保护**：多任务同时排队/运行时自动加入随机间隔，遇到 429 / Cloudflare / Turnstile 等风控信号连续达到阈值后自动熔断剩余任务。
-- **四页签独立队列**：换绑、换 2FA、Cockpit 导出、退出登录各用各的任务队列，最大并行数可调，支持单条、批量粘贴、txt 导入与双文件配对导入；多格式导出中心已并入「Cockpit 导出」页签，另设环境自检页签。
+- **四页签独立队列**：换绑、换 2FA、导出中心、退出登录各用各的任务队列，最大并行数可调，支持单条、批量粘贴、txt 导入与双文件配对导入；导出中心已把 Cockpit 授权导出与多格式导出合并在一页，另设环境自检页签。
 - **自动接码与手动填码混合**：每个换绑任务可独立选择取码方式，失败信息中文化，结果支持复制与导出。
 
 > ⚠️ **仅用于你本人拥有或已获得明确授权的账号。** 请遵守 OpenAI 服务条款及当地法律法规，因使用不当造成的账号限制或损失由使用者自行承担。
@@ -96,7 +96,7 @@
 
 ```mermaid
 flowchart LR
-    UI["index.html<br/>单文件前端（四个任务页签，Cockpit 含多格式导出中心 + 环境自检 + 配置页）"]
+    UI["index.html<br/>单文件前端（四个任务页签，导出中心含多格式导出 + 环境自检 + 配置页）"]
     API["app.py<br/>Python 标准库 HTTP 服务 · 127.0.0.1:8000"]
     Q["任务队列<br/>Rebind / Rotate / Cockpit / Logout<br/>各自并发 + 最大并行数"]
     PROXY["自动代理检测<br/>env → 系统代理 → 本机端口探测 → 直连"]
@@ -325,9 +325,9 @@ http://user:pass@host:port
 
 ### F. 多格式导出中心
 
-在「Cockpit 导出」页签下方的导出中心操作：
+在「导出中心」页签的「多格式导出」卡片操作：
 
-1. **授权文件导出**：基于「Cockpit 导出」页签授权成功的账号，可选择 10 种格式：Cockpit Tools 扁平 JSON、Codex 官方 `auth.json`（多账号自动打包 ZIP）、Sub2API 标准导入包、CPA / CLIProxyAPI（JSON / JSONL / 分账号 ZIP）、Session JSON、PAT JSON、纯 `refresh_token` 清单、纯 `access_token` 清单。
+1. **授权文件导出**：基于上方 Cockpit 授权导出成功的账号，可选择 10 种格式：Cockpit Tools 扁平 JSON、Codex 官方 `auth.json`（多账号自动打包 ZIP）、Sub2API 标准导入包、CPA / CLIProxyAPI（JSON / JSONL / 分账号 ZIP）、Session JSON、PAT JSON、纯 `refresh_token` 清单、纯 `access_token` 清单。
 2. **素材与任务结果导出**：账号素材（`邮箱----密码----2FA`）TXT / Excel CSV、2FA 更换成功结果（`邮箱----密码----新2FA`）、邮箱换绑成功结果（`新邮箱----旧邮箱`）。
 3. 页面底部显示当前各类型成功数量；没有任何可用数据时会给出提示而不会生成空文件。
 
@@ -394,7 +394,7 @@ http://user:pass@host:port
 <details>
 <summary><strong>10. 导出中心提示「还没有 Cockpit 导出成功的账号」？</strong></summary>
 
-授权文件类格式（Cockpit / auth.json / Sub2API / CPA / Session / PAT / 纯 Token）只从「Cockpit 导出」页签成功任务的令牌生成，请先在该页签完成至少一个账号的授权。素材类导出（换绑结果、2FA 结果、素材 TXT/CSV）则使用对应页签的成功任务。
+授权文件类格式（Cockpit / auth.json / Sub2API / CPA / Session / PAT / 纯 Token）只从「导出中心」页签上方 Cockpit 授权导出成功任务的令牌生成，请先在该页签完成至少一个账号的授权。素材类导出（换绑结果、2FA 结果、素材 TXT/CSV）则使用对应页签的成功任务。
 </details>
 
 <details>
