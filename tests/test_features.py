@@ -364,8 +364,8 @@ class DoctorTests(unittest.TestCase):
     def test_pyops_cmd_uses_current_python(self):
         cmd = app._pyops_cmd("cockpit", "--email", "a@b.com", "--proxy", "")
         self.assertEqual(cmd[0], app.sys.executable)
-        self.assertEqual(cmd[1:3], ["-u", str(app.PYOPS_SCRIPT)])
-        self.assertEqual(cmd[3], "cockpit")
+        self.assertEqual(cmd[1:5], ["-X", "utf8", "-u", str(app.PYOPS_SCRIPT)])
+        self.assertEqual(cmd[5], "cockpit")
         self.assertIn("--email", cmd)
         self.assertTrue(app.PYOPS_SCRIPT.exists())
 

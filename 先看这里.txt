@@ -8,9 +8,10 @@ ChatGPT 账号运维台 · 上手说明
 · 环境自检、配置
 
 首次使用
-需要 Python 3.10 或更高版本；Windows 绿色版已自带 runtime/python，无需另外安装。
+Windows 10/11 x64：从 GitHub Releases 下载 windows-x64.zip，完整解压后双击 ChatGPT账号运维台.exe。
+绿色版已自带 runtime/python 和全部依赖，无需另外安装，也无需执行 pip 命令。
 无需 Node.js、npm、Electron 或管理员权限。
-在项目文件夹打开终端，执行：
+仅使用源码时需要 Python 3.10 或更高版本，在项目文件夹打开终端执行：
 
 python -m pip install -r requirements.txt
 
@@ -19,7 +20,8 @@ python -m pip install -r requirements.txt
 无需手动填写；也可以填 socks5h://127.0.0.1:7897 固定地址，或填 direct 强制直连。
 
 启动
-· Windows：双击 start.bat（或自行编译/使用 ChatGPT账号运维台.exe，无黑窗口并驻留托盘）
+· Windows 绿色版：双击 ChatGPT账号运维台.exe（无黑窗口并驻留托盘）；右键托盘图标可退出。
+· 需要查看控制台时可双击 start.bat，它会优先使用包内 Python。
 · macOS / Linux：chmod +x start.sh && ./start.sh
 启动后用浏览器打开 http://127.0.0.1:8000 即可看到界面。
 

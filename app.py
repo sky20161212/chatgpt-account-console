@@ -108,7 +108,7 @@ def _py_env(extra=None):
 
 def _pyops_cmd(*parts):
     """拼接调用 pyops.py 的子进程命令（使用运行本网站的同一个 Python）。"""
-    return [sys.executable, "-u", str(PYOPS_SCRIPT), *[str(p) for p in parts]]
+    return [sys.executable, "-X", "utf8", "-u", str(PYOPS_SCRIPT), *[str(p) for p in parts]]
 
 
 def _no_window():
@@ -1761,7 +1761,7 @@ class LogoutManager:
                     pass
 
                 proc = subprocess.run(
-                    [sys.executable, "-u", str(self.script),
+                    [sys.executable, "-X", "utf8", "-u", str(self.script),
                      "--email", task["email"],
                      "--password", task["password"],
                      "--totp", task["totp_secret"],

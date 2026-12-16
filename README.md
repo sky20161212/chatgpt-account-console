@@ -21,7 +21,7 @@
 
 > ### 🚀 小白两步上手
 >
-> - **方式 A · Windows 双击 exe**：双击目录中的 **`ChatGPT账号运维台.exe`**（无黑窗口，托盘驻留，自动打开 `http://127.0.0.1:8000`；右键托盘图标可退出）。exe 不随仓库提交，可按[启动器](#windows-双击启动器)一节自行构建。
+> - **方式 A · Windows 绿色版**：从 [Releases](https://github.com/sky20161212/chatgpt-account-console/releases/latest) 下载 `windows-x64.zip`，完整解压后双击 **`ChatGPT账号运维台.exe`**。内置 Python 和依赖，无需安装环境；无黑窗口，托盘驻留，自动打开 `http://127.0.0.1:8000`，右键托盘图标可退出。
 > - **方式 B · 命令行启动**：装好依赖后执行 `python app.py --config config.json`（Windows 也可双击 `start.bat`），浏览器打开 **http://127.0.0.1:8000**。
 
 ---
@@ -200,9 +200,18 @@ Windows 下可选用无控制台启动器，不弹黑窗口，驻留右下角托
 ```powershell
 # 在项目根目录，用系统自带的 .NET Framework 编译器重新生成 exe
 powershell -ExecutionPolicy Bypass -File launcher\build.ps1
+Copy-Item launcher\ChatGPT-Console-Launcher.exe .\ChatGPT账号运维台.exe
 ```
 
 生成 **`ChatGPT账号运维台.exe`** 后双击即可（`*.exe` 已列入 `.gitignore`，不随仓库分发）。启动器只负责拉起同目录的 `app.py --config config.json` 并等待服务就绪，自身不保存任何账号信息。
+
+### GitHub Actions 自动构建与发布
+
+仓库的 **Actions → Build and release → Run workflow** 可输入版本号（如 `v1.0.0`），由 GitHub 的 Windows runner 构建完整绿色版。也可以推送 `v1.0.0` 这样的版本标签触发发布。
+
+流程会安装依赖、运行离线单测、编译启动器、下载并校验官方嵌入式 Python，然后在全新解压目录测试自带运行时、协议入口、EXE 和本机 API。检查通过后自动上传 Windows x64 ZIP 与 `SHA256SUMS.txt` 到 Releases；手动运行时，版本标签在发布阶段才创建。已有版本不会覆盖，下一次发布请使用新版本号。
+
+绿色版支持 Windows 10/11 x64，内置 Python 3.13.17 和 `curl_cffi`。只打包程序、依赖、许可证及示例文件，`config.json`、真实账号和 `work/` 不会进入发行包。源码仍可用于 macOS / Linux。
 
 ---
 

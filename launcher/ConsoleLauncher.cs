@@ -128,7 +128,7 @@ internal static class ConsoleLauncher
         var start = new ProcessStartInfo {
             FileName = python,
             WorkingDirectory = Root,
-            Arguments = "-u \"" + Script + "\"" + (File.Exists(Config) ? " --config \"" + Config + "\"" : ""),
+            Arguments = "-X utf8 -u \"" + Script + "\"" + (File.Exists(Config) ? " --config \"" + Config + "\"" : ""),
             UseShellExecute = false,
             CreateNoWindow = true,
             WindowStyle = ProcessWindowStyle.Hidden,
