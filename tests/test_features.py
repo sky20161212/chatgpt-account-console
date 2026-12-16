@@ -356,6 +356,30 @@ class DoctorTests(unittest.TestCase):
                 else:
                     app.os.environ[k] = v
 
+    def test_node_candidates_prefer_override_then_bundled_runtime(self):
+        saved = {k: app.os.environ.get(k) for k in ("NODE_BIN", "TOSUB2_NODE_BIN")}
+        app.os.environ["NODE_BIN"] = r"C:\custom\node.exe"
+        try:
+            cands = app._node_exe_candidates()
+            self.assertEqual(cands[0], r"C:\custom\node.exe")
+            self.assertIn("runtime", cands[1])
+            self.assertTrue(cands[1].endswith("node.exe") or cands[1].endswith("node"))
+            # PATH 里的 node（若本机存在）也应出现在候选里
+            if app.shutil.which("node"):
+                self.assertIn(app.shutil.which("node"), cands)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    app.os.environ.pop(k, None)
+                else:
+                    app.os.environ[k] = v
+        found = app.find_node()
+        if found:
+            self.assertTrue(app.os.path.isfile(found))
+            self.assertEqual(app.node_exe(), found)
+        else:
+            self.assertEqual(app.node_exe(), "node")
+
 
 if __name__ == "__main__":
     unittest.main()

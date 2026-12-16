@@ -28,3 +28,6 @@ launcher/*.exe
 # 系统文件
 .DS_Store
 Thumbs.db
+
+# 可选：自带便携运行时（node.exe / 嵌入式 Python），不入库
+runtime/

@@ -88,6 +88,10 @@ internal static class ConsoleLauncher
 
     private static string FindPython()
     {
+        // 优先使用目录内自带的嵌入式运行时（runtime\python\python.exe），实现解压即用、无需安装 Python。
+        string bundled = Path.Combine(Root, "runtime", "python", "python.exe");
+        if (File.Exists(bundled)) return bundled;
+
         string found = FindOnPath("python.exe");
         // 跳过 Microsoft Store 的占位 python.exe。
         if (found != null && found.IndexOf("WindowsApps", StringComparison.OrdinalIgnoreCase) < 0) return found;

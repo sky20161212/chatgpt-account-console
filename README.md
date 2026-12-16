@@ -169,6 +169,8 @@ chatgpt-account-console/
 | **新邮箱取件** | 支持 `mail.leadbee.cn/api`（可改） | 仅自动接码模式需要 |
 | **首次安装依赖** | 可访问 `registry.npmjs.org` 与 PyPI | 装完后运行不再需要联网下载依赖 |
 
+> **绿色版（无需安装 Python / Node）**：如果目录里放好了 `runtime/python/`（嵌入式 Python 3.11 + `curl_cffi`）和 `runtime/node/node.exe`（便携 Node 20+），Windows 启动器与程序会优先使用这些自带运行时，本机不装 Python、Node.js 也能双击 `ChatGPT账号运维台.exe` 直接运行。`runtime/` 已在 `.gitignore` 中不入库，可从发行包获取或自行制作。
+
 ---
 
 ## 快速开始

@@ -24,6 +24,7 @@ import json
 import os
 import random
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -98,12 +99,69 @@ def load_config(path):
     return cfg
 
 
+def _node_exe_candidates():
+    """按优先级返回可能的 node 可执行文件：环境变量指定 > 内置 runtime/node > PATH > 常见安装位置。"""
+    name = "node.exe" if os.name == "nt" else "node"
+    root = Path(__file__).resolve().parent
+    cands = []
+    for key in ("NODE_BIN", "TOSUB2_NODE_BIN"):
+        override = (os.environ.get(key) or "").strip().strip('"')
+        if override:
+            cands.append(override)
+            break
+    cands.append(str(root / "runtime" / "node" / name))
+    found = shutil.which("node")
+    if found:
+        cands.append(found)
+    if os.name == "nt":
+        for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
+            if base:
+                cands.append(os.path.join(base, "nodejs", name))
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            cands.append(os.path.join(local, "Programs", "nodejs", name))
+        nvm_symlink = os.environ.get("NVM_SYMLINK")
+        if nvm_symlink:
+            cands.append(os.path.join(nvm_symlink, name))
+        nvm_home = os.environ.get("NVM_HOME") or (
+            os.path.join(os.environ.get("APPDATA"), "nvm") if os.environ.get("APPDATA") else "")
+        if nvm_home and os.path.isdir(nvm_home):
+            try:
+                versions = sorted(
+                    (d for d in os.listdir(nvm_home) if d.lower().startswith("v")), reverse=True)
+                for ver in versions:
+                    cands.append(os.path.join(nvm_home, ver, name))
+            except OSError:
+                pass
+    return cands
+
+
+def find_node():
+    """返回可用的 node 可执行文件路径；找不到返回 None。"""
+    for cand in _node_exe_candidates():
+        if cand and os.path.isfile(cand):
+            return cand
+    return None
+
+
+def node_exe():
+    """所有启动 Node 脚本统一用这里的路径，避免只依赖 PATH。"""
+    return find_node() or "node"
+
+
 def _node_env(extra=None):
     """让 Node 侧脚本复用启动本网站的同一个 Python（curl_cffi 安装在这里）。"""
     env = dict(os.environ)
     # 清掉宿主工具（Electron/IDE 终端等）注入的 Node 预加载变量，避免子进程 node 启动异常。
     for noisy in ("NODE_OPTIONS", "ELECTRON_RUN_AS_NODE"):
         env.pop(noisy, None)
+    node = find_node()
+    if node:
+        node_dir = os.path.dirname(node)
+        cur_path = env.get("PATH") or ""
+        parts = [p.lower() for p in cur_path.split(os.pathsep) if p]
+        if node_dir.lower() not in parts:
+            env["PATH"] = (node_dir + os.pathsep + cur_path) if cur_path else node_dir
     if not (env.get("TOSUB2_PYTHON") or "").strip():
         env["TOSUB2_PYTHON"] = sys.executable
     env["PYTHONIOENCODING"] = "utf-8"
@@ -869,7 +927,7 @@ class RebindManager:
 
         state_path = self._state_path(task_id)
         cmd = [
-            "node", str(script),
+            node_exe(), str(script),
             "--step", "begin",
             "--old-email", task["old_email"],
             "--password", task["password"],
@@ -1134,7 +1192,7 @@ class RebindManager:
         """调用 Node verify 阶段，返回 (ok, 中文提示, raw_code, raw_message)。"""
         script = Path(CFG["rebind_script"])
         cmd = [
-            "node", str(script),
+            node_exe(), str(script),
             "--step", "verify",
             "--state", state_path,
             "--code", code.strip(),
@@ -1295,7 +1353,7 @@ class RotateManager:
                     pass
 
                 proc = subprocess.run(
-                    ["node", str(rotate_script), line,
+                    [node_exe(), str(rotate_script), line,
                      "--to-sub2-dir", CFG["to_sub2_dir"],
                      "--output", str(result_path),
                      "--proxy", task_proxy(task)],
@@ -1815,7 +1873,7 @@ class CockpitManager:
         sub2api_path = self.out_dir / f"cockpit_{task_id}.sub2api.json"
         checkpoint_path = Path(str(sub2api_path) + ".checkpoint.json")
         cmd = [
-            "node", str(login_script),
+            node_exe(), str(login_script),
             "--email", task["email"],
             "--output-mode", "sub2api",
             "--sub2api-out", str(sub2api_path),
@@ -2051,18 +2109,22 @@ def build_doctor_report(include_egress=True):
             "在运行本网站的同一个 Python 中执行: python -m pip install -r requirements.txt")
 
     # Node 与 node_modules
-    node_ver, node_rc = _cmd_version(["node", "--version"])
+    node_path = find_node() or "node"
+    node_ver, node_rc = _cmd_version([node_path, "--version"])
     if node_rc == 0 and node_ver:
         m = re.match(r"v?(\d+)", node_ver)
         major = int(m.group(1)) if m else 0
         if major >= 20:
-            add("node", "Node.js", "ok", node_ver)
+            add("node", "Node.js", "ok", f"{node_ver} · {node_path}")
         elif major > 0:
-            add("node", "Node.js", "warn", f"{node_ver}（低于 20）", "建议升级到 Node.js 20 及以上")
+            add("node", "Node.js", "warn", f"{node_ver}（低于 20）· {node_path}",
+                "建议升级到 Node.js 20 及以上")
         else:
-            add("node", "Node.js", "warn", f"无法识别版本: {node_ver}")
+            add("node", "Node.js", "warn", f"无法识别版本: {node_ver} · {node_path}")
     else:
-        add("node", "Node.js", "error", f"未找到 node: {node_ver}", "安装 Node.js 20+ 并确保已加入 PATH")
+        add("node", "Node.js", "error",
+            f"未找到 node: {node_ver or node_path}",
+            "安装 Node.js 20+ 并确保已加入 PATH，或把便携版 node.exe 放到 runtime/node/ 下")
 
     tosub_dir = Path(CFG.get("to_sub2_dir") or "")
     nm_dir = tosub_dir / "node_modules"
