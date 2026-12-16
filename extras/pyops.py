@@ -5,6 +5,7 @@
   cockpit        邮箱+密码+2FA → Codex 官方 OAuth 三件套（用于导出 Cockpit JSON）
   rotate2fa      邮箱+密码+旧 2FA → 换绑新的 2FA 密钥
   rebind-begin   旧邮箱+密码+2FA → 检查资格并向新邮箱发送验证码（写 state 文件）
+  rebind-resend  读取 state，用已登录会话重新向新邮箱发送验证码
   rebind-verify  读取 state + 新邮箱验证码 → 完成邮箱换绑
 
 输出约定：
@@ -250,18 +251,21 @@ def cmd_rebind_begin(args) -> int:
     return 0
 
 
-# ---------------- rebind-verify ----------------
-def cmd_rebind_verify(args) -> int:
-    from gpt2fa.email_rebind import EmailRebindSession, verify_email_rebind
+# ---------------- rebind state / session 公共 ----------------
+def _rebind_session(args):
+    """读取 state 并还原 EmailRebindSession；失败时已输出错误并返回 (None, None)。"""
+    from gpt2fa.email_rebind import EmailRebindSession
     from gpt2fa.protocol_login import ProtocolSession
 
     state_path = Path(args.state)
     if not state_path.exists():
-        return _fail("STATE_MISSING", "换绑状态文件不存在（可能进程已重启，请重新提交换绑任务）")
+        _fail("STATE_MISSING", "换绑状态文件不存在（可能进程已重启，请重新提交换绑任务）")
+        return None, None
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
     except Exception as exc:
-        return _fail("STATE_MISSING", f"换绑状态文件损坏: {exc}")
+        _fail("STATE_MISSING", f"换绑状态文件损坏: {exc}")
+        return None, None
 
     proxy = args.proxy or state.get("proxy") or ""
     try:
@@ -280,6 +284,54 @@ def cmd_rebind_verify(args) -> int:
             state.get("old_email") or "",
             state.get("new_email") or "",
         )
+        return state, session
+    except Exception as exc:
+        code, msg = _map_error(exc, "STATE_MISSING")
+        _fail(code, f"还原换绑会话失败: {msg}")
+        return None, None
+
+
+def _write_state(state_path, state) -> bool:
+    try:
+        Path(state_path).write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+        return True
+    except Exception as exc:
+        _log(f"更新换绑状态失败: {exc}")
+        return False
+
+
+# ---------------- rebind-resend ----------------
+def cmd_rebind_resend(args) -> int:
+    from gpt2fa.email_rebind import resend_email_rebind_code
+
+    state, session = _rebind_session(args)
+    if session is None:
+        return 1
+    try:
+        resend_email_rebind_code(session)
+        # 重发可能刷新 Cookie，回写以便后续 verify 使用同一会话
+        state["cookies"] = _cookie_list(session.ps.session.cookies)
+        _write_state(args.state, state)
+    except Exception as exc:
+        raw = str(getattr(exc, "code", "") or "")
+        if not raw and "代理" in str(exc):
+            exc.code = "proxy_error"
+        code, msg = _map_error(exc, "BEGIN_FAILED")
+        return _fail(code, msg)
+
+    _log(f"验证码已重新发送到新邮箱 {state.get('new_email', '')}")
+    _emit({"ok": True, "step": "awaiting_code", "resent": True, "new_email": state.get("new_email", "")})
+    return 0
+
+
+# ---------------- rebind-verify ----------------
+def cmd_rebind_verify(args) -> int:
+    from gpt2fa.email_rebind import verify_email_rebind
+
+    state, session = _rebind_session(args)
+    if session is None:
+        return 1
+    try:
         verify_email_rebind(session, args.code)
     except Exception as exc:
         # 验证码校验错误在 email_rebind 中已带 VERIFY_FAILED 码；网络错误也统一映射
@@ -325,6 +377,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", default="40")
     p.add_argument("--state", required=True)
     p.set_defaults(func=cmd_rebind_begin)
+
+    p = sub.add_parser("rebind-resend")
+    p.add_argument("--state", required=True)
+    p.add_argument("--proxy", default="")
+    p.add_argument("--timeout", default="40")
+    p.set_defaults(func=cmd_rebind_resend)
 
     p = sub.add_parser("rebind-verify")
     p.add_argument("--state", required=True)

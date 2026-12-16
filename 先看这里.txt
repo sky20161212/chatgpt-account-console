@@ -1,18 +1,18 @@
 ChatGPT 账号运维台 · 上手说明
 
 功能
-· 邮箱换绑
+· 邮箱换绑（自动接码 / 手动填码，支持重发验证码）
 · 2FA 更换
-· Cockpit 导出
+· 导出中心（Cockpit 授权 + 多格式导出）
 · 退出所有登录
+· 环境自检、配置
 
 首次使用
-需要 Python 3.10 或更高版本，以及 Node.js 20 或更高版本。
-两者须能在终端通过 python、node 和 npm 命令运行。
-在项目文件夹打开终端，依次执行：
+需要 Python 3.10 或更高版本；Windows 绿色版已自带 runtime/python，无需另外安装。
+无需 Node.js、npm、Electron 或管理员权限。
+在项目文件夹打开终端，执行：
 
 python -m pip install -r requirements.txt
-cd extras/toSub2 && npm ci && cd ../..
 
 如需自定义配置，把 config.example.json 复制为 config.json（不改也能直接运行）。
 代理默认是 auto：自动跟随环境变量 / 系统代理 / 本机常见代理端口（如 Clash 7897），
@@ -22,6 +22,12 @@ cd extras/toSub2 && npm ci && cd ../..
 · Windows：双击 start.bat（或自行编译/使用 ChatGPT账号运维台.exe，无黑窗口并驻留托盘）
 · macOS / Linux：chmod +x start.sh && ./start.sh
 启动后用浏览器打开 http://127.0.0.1:8000 即可看到界面。
+
+手动接码
+在「邮箱换绑」页签选「手动填码」并提交，任务变成「待填码」后，
+在换绑任务卡片里输入新邮箱收到的验证码，点「确认」或按回车即可。
+没收到码点「重发」；提示会话过期就重新提交（默认 30 分钟，可在配置页调整）。
+重启运维台后待填码任务会自动恢复。
 
 数据文件
 accounts.example.txt  → 复制为 accounts.txt 填写新邮箱凭证

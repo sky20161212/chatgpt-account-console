@@ -77,7 +77,7 @@
 
 | 模块 | 功能亮点 |
 |---|---|
-| **✉️ 邮箱换绑** | 登录旧账号 → 换绑资格检查 → 向新邮箱发验证码 → 校验完成换绑；**自动接码**按 `mail_poll_seconds` 轮询新邮箱，只认发码之后的邮件，刷新出的 `refreshToken` 自动回写 `accounts.txt`；**手动填码**任务停在「待填码」，在卡片输入 6 位码即可继续；支持单条、批量粘贴、txt 导入、**双文件配对导入**（旧账号 + 新邮箱凭证按行号一一对应） |
+| **✉️ 邮箱换绑** | 登录旧账号 → 换绑资格检查 → 向新邮箱发验证码 → 校验完成换绑；**自动接码**按 `mail_poll_seconds` 轮询新邮箱，只认发码之后的邮件，刷新出的 `refreshToken` 自动回写 `accounts.txt`；**手动填码**任务停在「待填码」，在卡片输入 4-12 位验证码即可继续，支持**重启恢复、重发验证码、会话过期提示**；支持单条、批量粘贴、txt 导入、**双文件配对导入**（旧账号 + 新邮箱凭证按行号一一对应） |
 | **🔐 2FA 更换** | 输入 `邮箱----密码----旧2FA密钥`，协议登录后自动 enroll 新 TOTP 密钥并输出新密钥，可复制 / 导出 `邮箱----密码----新2FA`；旧密钥立即失效并给出中文提示 |
 | **🚀 Cockpit JSON 导出** | 走完 Codex OAuth，导出 Cockpit Tools 可直接导入的扁平 token JSON（含 `id_token` / `access_token` / `refresh_token`），支持单个下载 / 复制 / 批量导出；仅支持已绑定手机号的账号 |
 | **🚪 退出所有登录** | 协议登录后调用 `/backend-api/accounts/logout_all`，撤销该账号所有设备会话，并显示登出前活跃设备数；支持单条重试与全部失败重试 |
@@ -101,7 +101,7 @@ flowchart LR
     Q["任务队列<br/>Rebind / Rotate / Cockpit / Logout<br/>各自并发 + 最大并行数"]
     PROXY["自动代理检测<br/>env → 系统代理 → 本机端口探测 → 直连"]
     MAIL["mail_bridge.py<br/>新邮箱取件 / 6 位验证码提取"]
-    PYOPS["extras/pyops.py<br/>cockpit · rotate2fa · rebind"]
+    PYOPS["extras/pyops.py<br/>cockpit · rotate2fa · rebind-begin / rebind-resend / rebind-verify"]
     G2F["extras/gpt2fa<br/>oauth_codex · email_rebind · rebind · protocol_login · logout_all"]
     OAI["OpenAI 官方端点<br/>auth.openai.com · chatgpt.com/backend-api"]
 
@@ -128,7 +128,7 @@ flowchart LR
 ```text
 chatgpt-account-console/
 ├── app.py                      # 网站后端（Python 标准库 + 自动代理检测 + 任务队列）
-├── index.html                  # 单文件前端界面（五个页签）
+├── index.html                  # 单文件前端界面（六个页签）
 ├── mail_bridge.py              # 新邮箱取件 / 验证码提取
 ├── requirements.txt            # Python 依赖（curl_cffi）
 ├── config.example.json         # 配置示例（复制为 config.json 使用）
@@ -139,11 +139,12 @@ chatgpt-account-console/
 │   ├── ConsoleLauncher.cs      # Windows 无控制台启动器源码（托盘驻留、自动开浏览器）
 │   └── build.ps1               # 用系统自带 .NET 编译器重新生成 exe
 ├── extras/
-│   ├── pyops.py                # 统一协议入口（cockpit / rotate2fa / rebind，纯 Python）
+│   ├── pyops.py                # 统一协议入口（cockpit / rotate2fa / rebind-begin|resend|verify，纯 Python）
 │   └── gpt2fa/                 # 协议登录 / OAuth / 换绑 / 2FA / 退出登录模块（MIT）
 ├── tests/
 │   ├── test_proxy.py           # 代理自动检测离线单测（不访问网络）
-│   └── test_features.py        # 代理池 / 熔断 / 环境自检 / 导出中心 / 协议入口离线单测
+│   ├── test_features.py        # 代理池 / 熔断 / 环境自检 / 导出中心 / 协议入口离线单测
+│   └── test_manual_code.py     # 手动接码：持久化 / TTL / 重发 / 风控 / 码格式离线单测
 ├── .github/workflows/ci.yml    # CI：Python 语法检查 + 离线单测
 ├── 先看这里.txt                # 给非开发者的简要上手说明
 ├── LICENSE                     # MIT License
@@ -263,9 +264,10 @@ http://user:pass@host:port
 | `mail_folder` | `inbox` | 取件文件夹，`inbox` 或 `junk` |
 | `mail_wait_seconds` | `180` | 自动接码等待验证码最长时间（秒） |
 | `mail_poll_seconds` | `5` | 自动接码轮询间隔（秒） |
+| `manual_code_ttl_seconds` | `1800` | 手动填码会话有效期（秒，60~86400）；超时的「待填码」任务自动转为失败并提示重新提交，重发验证码会重新计时 |
 | `cockpit_output_dir` | `work/cockpit` | Cockpit JSON 输出目录（含令牌明文，注意清理） |
 
-修改配置后重启服务生效；其中 `proxy`、`proxy_pool`、`delay_min_seconds`、`delay_max_seconds`、`circuit_breaker_limit` 五项也可在网页「配置」页签修改，保存后立即生效并写回 `config.json`（保留其余字段）。
+修改配置后重启服务生效；其中 `proxy`、`proxy_pool`、`delay_min_seconds`、`delay_max_seconds`、`circuit_breaker_limit`、`manual_code_ttl_seconds` 六项也可在网页「配置」页签修改，保存后立即生效并写回 `config.json`（保留其余字段）。
 
 ---
 
@@ -286,8 +288,10 @@ http://user:pass@host:port
 - **单个提交**：填旧邮箱、密码、TOTP 密钥、新邮箱，选择接码方式（自动 / 手动）。
 - **批量**：导入 txt 一行一号，或用「双文件配对导入」：旧账号文件 + 新邮箱凭证文件按行号一一对应（两文件行数必须相同）。
 - **自动接码**：发码后后台按 `mail_poll_seconds` 轮询新邮箱，只接受发码时间之后的邮件，取到 6 位码自动校验；刷新出的 `refreshToken` 自动回写 `accounts.txt`。
-- **手动填码**：发码后任务停在「待填码」，在**「换绑任务」卡片**里出现的「6 位验证码」输入框填码，点「确认」或按回车提交；输入草稿在页面 2 秒轮询刷新时保持不变，校验失败可直接在原框改码重试。校验成功后，含 `accessToken` / Cookie 的临时 state 文件会自动删除。
-- **手动填码的已知限制**：待填码任务只保存在内存中，重启运维台后列表会清空，需重新提交；暂不支持「重发验证码」，验证码过期请重新提交任务（会话通常约 30 分钟内有效）。
+- **手动填码**：发码后任务停在「待填码」，在**「换绑任务」卡片**里出现的验证码输入框填 4-12 位数字或字母，点「确认」或按回车提交；输入草稿在页面 2 秒轮询刷新时保持不变，校验失败可直接在原框改码重试。
+- **重发验证码**：卡片上的「重发」按钮用当前登录会话重新向新邮箱发码，**无需重新输入密码 / TOTP**，重发后旧码作废并清空输入框，会话有效期重新计时。
+- **重启恢复与过期**：待填码任务以 `work/rebind_pending.json` 持久化（**不含密码 / TOTP / 邮箱凭证**），重启运维台后自动恢复；会话超过 `manual_code_ttl_seconds`（默认 30 分钟）会自动标记失败并提示重新提交，同时删除含 `accessToken` / Cookie 的 state 文件，校验成功或过期时也会清理。
+- **风控一致**：手动校验失败同样计入连续风控统计，达到 `circuit_breaker_limit` 会触发熔断，与自动接码链路行为一致。
 - **导出**：下载成功结果 `新邮箱----旧邮箱`。
 
 ### B. 更换 2FA
@@ -354,7 +358,7 @@ http://user:pass@host:port
 <details>
 <summary><strong>5. 自动取码失败？</strong></summary>
 
-先切「手动填码」判断是取件问题还是换绑问题，并确认新邮箱凭证 4 段格式正确（`clientId` 为 GUID、`refreshToken` 为最新值）。
+先切「手动填码」判断是取件问题还是换绑问题，并确认新邮箱凭证 4 段格式正确（`clientId` 为 GUID、`refreshToken` 为最新值）。手动模式下没收到码可点卡片上的「重发」；若提示「验证码会话已过期」，直接重新提交任务即可（默认有效期 30 分钟，可在配置页调整）。
 </details>
 
 <details>
@@ -412,7 +416,7 @@ http://user:pass@host:port
 # 1) 后端、取件与协议入口语法检查
 python -m py_compile app.py mail_bridge.py extras/pyops.py extras/gpt2fa/*.py
 
-# 2) 离线单元测试（代理自动检测 + 代理池 / 熔断 / 环境自检 / 导出中心 / 协议入口，共 32 项，不访问网络）
+# 2) 离线单元测试（代理 / 熔断 / 环境自检 / 导出中心 / 协议入口 / 手动接码持久化与 TTL，共 45 项，不访问网络）
 python -m unittest discover -s tests -v
 ```
 

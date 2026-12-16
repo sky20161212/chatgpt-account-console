@@ -57,6 +57,7 @@ DEFAULTS = {
     "mail_folder": "inbox",
     "mail_wait_seconds": 180,
     "mail_poll_seconds": 5,
+    "manual_code_ttl_seconds": 1800,
     "cockpit_output_dir": "work/cockpit",
 }
 
@@ -630,6 +631,11 @@ def apply_settings(payload, persist=True):
             updates["mail_poll_seconds"] = max(1, min(120, int(payload.get("mail_poll_seconds"))))
         except Exception:
             pass
+    if "manual_code_ttl_seconds" in payload:
+        try:
+            updates["manual_code_ttl_seconds"] = max(60, min(86400, int(payload.get("manual_code_ttl_seconds"))))
+        except Exception:
+            pass
     for k, v in updates.items():
         CFG[k] = v
     saved = False
@@ -655,6 +661,11 @@ def explain_failure(code, message):
     code = (code or "").strip()
     msg = (message or "").strip()
     low = msg.lower()
+
+    if code == "SESSION_EXPIRED":
+        return "验证码会话已过期，请重新提交换绑任务"
+    if code == "STATE_MISSING":
+        return "换绑会话已失效（会话文件缺失），请重新提交换绑任务"
 
     # 网络/代理层失败优先识别（否则会被误判成密码错误）
     net_markers = (
@@ -809,6 +820,7 @@ class RebindManager:
         # 按新邮箱粒度加锁：同一邮箱并发取件互斥，避免 refreshToken 竞态
         self._mail_locks = {}
         self._mail_locks_guard = threading.Lock()
+        self._restore_pending()
 
     def submit(self, payload):
         maybe_reset_breaker(self)
@@ -850,6 +862,110 @@ class RebindManager:
 
     def _state_path(self, task_id):
         return self.work_dir / f"rebind_{task_id}.state.json"
+
+    # ---- 手动填码：重启持久化与会话有效期 ----
+    _PENDING_KEYS = (
+        "id", "old_email", "new_email", "mail_mode", "status", "step", "message",
+        "raw_code", "raw_message", "session_email", "at_masked", "created",
+        "started", "finished", "_state_path", "_proxy", "_seq",
+    )
+
+    def _pending_path(self):
+        return self.work_dir / "rebind_pending.json"
+
+    def _save_pending(self):
+        """把当前所有「待填码」任务落盘，不含密码 / TOTP / 新邮箱凭证。"""
+        with self.lock:
+            items = []
+            for tid in self.order:
+                t = self.tasks.get(tid)
+                if not t or t.get("status") != "awaiting_code":
+                    continue
+                items.append({k: t.get(k) for k in self._PENDING_KEYS})
+            data = {"version": 1, "tasks": items}
+        try:
+            path = self._pending_path()
+            tmp = path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            os.replace(tmp, path)
+        except Exception:
+            pass
+
+    def _restore_pending(self):
+        """进程重启后恢复「待填码」任务；state 缺失或会话过期的直接丢弃。"""
+        path = self._pending_path()
+        if not path.exists():
+            return
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        for item in data.get("tasks") or []:
+            tid = str(item.get("id") or "")
+            if not tid or tid in self.tasks:
+                continue
+            state_path = str(item.get("_state_path") or self._state_path(tid))
+            if not Path(state_path).exists():
+                continue
+            t = {k: "" for k in ("password", "totp_secret", "new_client_id", "new_refresh_token")}
+            t.update({k: item.get(k) for k in self._PENDING_KEYS})
+            t["status"] = "awaiting_code"
+            t["step"] = "等待填写验证码"
+            t["message"] = item.get("message") or "验证码已发送到新邮箱，请填入验证码（重启后已自动恢复）"
+            t["_state_path"] = state_path
+            if self._awaiting_age(t) > self._ttl():
+                self._delete_state(t)
+                continue
+            self.tasks[tid] = t
+            self.order.append(tid)
+        self._save_pending()
+
+    def _ttl(self):
+        try:
+            return max(60, int((CFG or {}).get("manual_code_ttl_seconds", 1800) or 1800))
+        except Exception:
+            return 1800
+
+    def _awaiting_age(self, task):
+        """以换绑 state 文件的写入时间（≈发码时间）为准计算会话年龄。"""
+        try:
+            p = Path(task.get("_state_path") or "")
+            if p.exists():
+                return max(0.0, time.time() - p.stat().st_mtime)
+        except Exception:
+            pass
+        base = task.get("started") or task.get("created") or time.time()
+        try:
+            return max(0.0, time.time() - float(base))
+        except Exception:
+            return 0.0
+
+    def _delete_state(self, task):
+        try:
+            Path(task.get("_state_path") or "").unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    def _expire_if_stale(self, task):
+        """会话过期：标记失败、给中文提示并清理明文 state。返回是否刚刚过期。"""
+        if task.get("status") != "awaiting_code":
+            return False
+        age = self._awaiting_age(task)
+        ttl = self._ttl()
+        if age <= ttl:
+            return False
+        with self.lock:
+            task["status"] = "failed"
+            task["step"] = "验证码会话已过期"
+            task["message"] = (
+                f"验证码会话已过期（约 {int(age // 60)} 分钟前发码，上限 {ttl // 60} 分钟），"
+                "请重新提交换绑任务"
+            )
+            task["raw_code"] = "SESSION_EXPIRED"
+            task["finished"] = time.time()
+        self._delete_state(task)
+        self._save_pending()
+        return True
 
     def _run(self, task_id):
         task = self.tasks[task_id]
@@ -922,6 +1038,7 @@ class RebindManager:
                                 task["step"] = "等待填写验证码"
                                 task["message"] = "验证码已发送到新邮箱，请填入验证码"
                                 task["_state_path"] = str(state_path)
+                            self._save_pending()
                     else:
                         # 兼容：脚本直接完成换绑
                         with self.lock:
@@ -946,6 +1063,7 @@ class RebindManager:
                     task["raw_message"] = err_line
                     task["finished"] = time.time()
                 apply_risk_result(self, task, err_line)
+                self._save_pending()
                 return
             except subprocess.TimeoutExpired:
                 with self.lock:
@@ -1141,6 +1259,7 @@ class RebindManager:
                 + (last_err or "未在最新邮件里找到验证码，请检查凭证是否有效或垃圾箱")
             )
             task["finished"] = time.time()
+        self._save_pending()
 
     def _exec_verify(self, task, state_path, code):
         """调用 verify 阶段，返回 (ok, 中文提示, raw_code, raw_message)。"""
@@ -1179,6 +1298,8 @@ class RebindManager:
             return False, "任务不存在"
         if task.get("status") != "awaiting_code":
             return False, f"任务状态不是等待验证码（当前：{task.get('status')}）"
+        if self._expire_if_stale(task):
+            return False, task["message"]
         state_path = task.get("_state_path") or str(self._state_path(task_id))
 
         with self.lock:
@@ -1195,15 +1316,80 @@ class RebindManager:
                 task["finished"] = time.time()
                 task.pop("raw_code", None)
                 task.pop("raw_message", None)
+            self._save_pending()
             return True, "换绑成功"
         with self.lock:
             task["step"] = "等待填写验证码"
             task["message"] = msg
             task["raw_code"] = raw_code
             task["raw_message"] = raw_msg
+        self._save_pending()
+        # 手动校验失败同样计入风控：连续 429/403/CAPTCHA 会触发随机间隔与熔断
+        apply_risk_result(self, task, raw_msg or msg)
+        self._save_pending()
         return False, msg
 
+    def resend(self, task_id):
+        """手动模式：用 state 里的会话重新向新邮箱发码，无需重新登录。"""
+        task = self.tasks.get(task_id)
+        if not task:
+            return False, "任务不存在"
+        if task.get("status") != "awaiting_code":
+            return False, f"任务状态不是等待验证码（当前：{task.get('status')}）"
+        if self._expire_if_stale(task):
+            return False, task["message"]
+        state_path = task.get("_state_path") or str(self._state_path(task_id))
+        cmd = _pyops_cmd("rebind-resend", "--state", state_path, "--proxy", task_proxy(task))
+        with self.lock:
+            task["step"] = "重新发送验证码"
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, encoding="utf-8",
+                                  stdin=subprocess.DEVNULL, env=_py_env(), **_no_window())
+            combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            result = self._parse_result(combined)
+            if result and result.get("ok"):
+                self.breaker.success()
+                with self.lock:
+                    task["status"] = "awaiting_code"
+                    task["step"] = "等待填写验证码"
+                    task["message"] = "验证码已重新发送到新邮箱，请填入最新验证码"
+                    task.pop("raw_code", None)
+                    task.pop("raw_message", None)
+                self._save_pending()
+                return True, "验证码已重新发送，请查收最新邮件"
+            err_line = self._extract_error_line(combined)
+            if not err_line:
+                err_line = combined.strip()[-300:] or f"重发脚本异常退出（退出码 {proc.returncode}）"
+            code_id = self._extract_code(err_line) or "BEGIN_FAILED"
+            msg = explain_failure(code_id, err_line)
+            with self.lock:
+                task["step"] = "等待填写验证码"
+                task["message"] = msg
+                task["raw_code"] = code_id
+                task["raw_message"] = err_line
+            self._save_pending()
+            apply_risk_result(self, task, err_line)
+            self._save_pending()
+            return False, msg
+        except subprocess.TimeoutExpired:
+            with self.lock:
+                task["step"] = "等待填写验证码"
+                task["message"] = "重发验证码超时（超过 120 秒）"
+            self._save_pending()
+            return False, "重发验证码超时（超过 120 秒）"
+        except Exception as exc:
+            with self.lock:
+                task["step"] = "等待填写验证码"
+                task["message"] = str(exc)
+            self._save_pending()
+            return False, str(exc)
+
     def list_tasks(self):
+        # 轮询时顺带把过期的「待填码」任务收敛为失败，用户不必点确认就能看到提示
+        for tid in list(self.order):
+            t = self.tasks.get(tid)
+            if t:
+                self._expire_if_stale(t)
         with self.lock:
             out = []
             for tid in self.order:
@@ -2444,6 +2630,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 "delay_min_seconds": CFG.get("delay_min_seconds"),
                 "delay_max_seconds": CFG.get("delay_max_seconds"),
                 "circuit_breaker_limit": CFG.get("circuit_breaker_limit"),
+                "manual_code_ttl_seconds": CFG.get("manual_code_ttl_seconds", 1800),
                 "engine": "python",
                 "max_parallel": CFG.get("max_parallel"),
                 "port": CFG.get("port"),
@@ -2611,6 +2798,17 @@ class AppHandler(BaseHTTPRequestHandler):
             task_id = payload.get("task_id")
             code = payload.get("code")
             ok, msg = self.manager.verify(task_id, code)
+            self._json(200 if ok else 400, {"ok": ok, "message": msg})
+            return
+
+        # 换邮箱：手动接码重新发码
+        if path == "/api/rebind/resend":
+            try:
+                payload = json.loads(self._read_body().decode("utf-8"))
+            except Exception:
+                self._json(400, {"error": "JSON 解析失败"})
+                return
+            ok, msg = self.manager.resend(payload.get("task_id"))
             self._json(200 if ok else 400, {"ok": ok, "message": msg})
             return
 

@@ -11,5 +11,6 @@
   "mail_folder": "inbox",
   "mail_wait_seconds": 180,
   "mail_poll_seconds": 5,
+  "manual_code_ttl_seconds": 1800,
   "cockpit_output_dir": "work/cockpit"
 }

@@ -820,6 +820,10 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
           <label>连续风控熔断阈值（0 关闭，1~20）</label>
           <input id="cfgCircuit" type="number" min="0" max="20" step="1" placeholder="2">
         </div>
+        <div class="field">
+          <label>手动填码会话有效期（秒，60~86400，默认 1800）</label>
+          <input id="cfgCodeTtl" type="number" min="60" max="86400" step="60" placeholder="1800">
+        </div>
       </div>
       <div class="actions">
         <button class="btn" id="cfgSaveBtn">保存设置</button>
@@ -922,8 +926,9 @@ function renderRebind(tasks) {
     if (t.status === 'awaiting_code') {
       extra = `
         <div class="code-input-row">
-          <input type="text" maxlength="6" placeholder="6 位验证码（可回车提交）" id="code_${t.id}" inputmode="numeric" onkeydown="if(event.key==='Enter')submitCode('${t.id}')">
+          <input type="text" maxlength="12" placeholder="验证码（4-12 位，可回车提交）" id="code_${t.id}" inputmode="text" onkeydown="if(event.key==='Enter')submitCode('${t.id}')">
           <button class="copy-btn" onclick="submitCode('${t.id}')">确认</button>
+          <button class="copy-btn" onclick="resendCode('${t.id}')" title="用当前会话重新向新邮箱发码">重发</button>
         </div>`;
     } else if (t.status === 'success') {
       extra = `<button class="copy-btn" onclick="copyBundle('${t.id}')">复制</button>`;
@@ -952,12 +957,26 @@ function renderRebind(tasks) {
 window.submitCode = async function(id) {
   const input = $('code_' + id);
   const code = (input?.value || '').trim();
-  if (!/^\d{6}$/.test(code)) { alert('请输入 6 位数字验证码'); return; }
+  if (!/^[0-9A-Za-z]{4,12}$/.test(code)) { alert('请输入 4-12 位数字或字母验证码'); return; }
   try {
     const r = await fetch('/api/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ task_id: id, code }) });
     const data = await r.json();
     if (r.ok) { refreshRebind(); }
     else { alert(data.message || '验证码校验失败'); refreshRebind(); }
+  } catch (e) { alert('网络错误'); }
+};
+
+window.resendCode = async function(id) {
+  try {
+    const r = await fetch('/api/rebind/resend', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ task_id: id }) });
+    const data = await r.json();
+    if (r.ok) {
+      // 重发后旧码作废，清掉草稿避免误提交
+      const el = $('code_' + id); if (el) el.value = '';
+    } else {
+      alert(data.message || '重发验证码失败');
+    }
+    refreshRebind();
   } catch (e) { alert('网络错误'); }
 };
 
@@ -1480,8 +1499,9 @@ function fillConfigForm(c) {
   $('cfgDelayMin').value = (c.delay_min_seconds ?? 0);
   $('cfgDelayMax').value = (c.delay_max_seconds ?? 0);
   $('cfgCircuit').value = (c.circuit_breaker_limit ?? 0);
+  $('cfgCodeTtl').value = (c.manual_code_ttl_seconds ?? 1800);
 }
-['cfgProxy', 'cfgProxyPool', 'cfgDelayMin', 'cfgDelayMax', 'cfgCircuit'].forEach(id => {
+['cfgProxy', 'cfgProxyPool', 'cfgDelayMin', 'cfgDelayMax', 'cfgCircuit', 'cfgCodeTtl'].forEach(id => {
   const el = $(id);
   if (el) el.addEventListener('input', () => { cfgDirty = true; });
 });
@@ -1494,6 +1514,7 @@ async function refreshConfig() {
     const items = [
       ['代理 (proxy)', ((c.proxy || '') + (c.proxy_effective ? (String(c.proxy).toLowerCase() === 'auto' || !c.proxy ? ` → ${c.proxy_effective}（${c.proxy_source || ''}）` : '') : '') || '直连') + poolNote],
       ['随机间隔 / 熔断', `${c.delay_min_seconds ?? 0}~${c.delay_max_seconds ?? 0} 秒 / 连续 ${c.circuit_breaker_limit ?? 0} 次风控熔断${Number(c.circuit_breaker_limit ?? 0) === 0 ? '（关闭）' : ''}`],
+      ['手动填码会话有效期', `${Math.round((c.manual_code_ttl_seconds ?? 1800) / 60)} 分钟（过期自动提示重提）`],
       ['协议引擎', '纯 Python（无需 Node.js / npm）'],
       ['最大并行', c.max_parallel || ''],
       ['端口', c.port || ''],
@@ -1519,6 +1540,7 @@ $('cfgSaveBtn').addEventListener('click', async () => {
     delay_min_seconds: minV,
     delay_max_seconds: maxV,
     circuit_breaker_limit: isNaN(cbV) ? 0 : cbV,
+    manual_code_ttl_seconds: parseInt($('cfgCodeTtl').value || '1800', 10) || 1800,
   };
   const btn = $('cfgSaveBtn'); btn.disabled = true;
   fb.textContent = '保存中...'; fb.classList.remove('error');

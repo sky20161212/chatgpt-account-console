@@ -385,11 +385,24 @@ def begin_email_rebind(
         raise EmailRebindError(str(exc), code=code) from exc
 
 
+def resend_email_rebind_code(session: EmailRebindSession) -> dict[str, Any]:
+    """用已登录会话重新向新邮箱发送验证码（无需密码 / TOTP）。"""
+    status, bdata, raw = session.call("POST", CHANGE_EMAIL_BEGIN, {"email": session.new_email})
+    if status >= 400:
+        raise EmailRebindError(f"重发验证码失败 HTTP {status}: {raw[:300]}", code="BEGIN_FAILED")
+    return {"ok": True, "new_email": session.new_email}
+
+
+def _valid_code(code: str) -> bool:
+    """验证码格式：4-12 位数字或字母（兼容上游改为字母数字混合码）。"""
+    return bool(re.fullmatch(r"[0-9A-Za-z]{4,12}", code or ""))
+
+
 def verify_email_rebind(session: EmailRebindSession, code: str) -> dict[str, Any]:
     """用新邮箱验证码完成换绑。"""
     clean = re.sub(r"\s+", "", str(code or ""))
-    if not _valid_6_digit(clean):
-        raise EmailRebindError("验证码应为 6 位数字", code="invalid_code")
+    if not _valid_code(clean):
+        raise EmailRebindError("验证码应为 4-12 位数字或字母", code="invalid_code")
     status, data, raw = session.call("POST", CHANGE_EMAIL_VERIFY, {"email": session.new_email, "code": clean})
     if status >= 400:
         raise EmailRebindError(f"验证码校验失败 HTTP {status}: {raw[:300]}", code="VERIFY_FAILED")
