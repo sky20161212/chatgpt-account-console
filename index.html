@@ -895,6 +895,12 @@ function downloadBase64(b64, mime, name) {
 function renderRebind(tasks) {
   const list = $('taskList');
   renderStats($('rebindStats'), tasks);
+  // 轮询每 2s 会整体重绘任务列表，先保存手动填码输入框的草稿/焦点，重绘后恢复，
+  // 否则用户查收邮件、输入 6 位验证码期间内容会被清空。
+  const drafts = {};
+  list.querySelectorAll('input[id^="code_"]').forEach(el => {
+    if (el.value) drafts[el.id] = { value: el.value, focused: document.activeElement === el, caret: el.selectionStart };
+  });
   if (!tasks.length) { list.innerHTML = '<div class="empty">还没有任务</div>'; return; }
   list.innerHTML = tasks.map(t => {
     let detail = '', cls = '';
@@ -916,7 +922,7 @@ function renderRebind(tasks) {
     if (t.status === 'awaiting_code') {
       extra = `
         <div class="code-input-row">
-          <input type="text" maxlength="6" placeholder="6 位验证码" id="code_${t.id}" inputmode="numeric">
+          <input type="text" maxlength="6" placeholder="6 位验证码（可回车提交）" id="code_${t.id}" inputmode="numeric" onkeydown="if(event.key==='Enter')submitCode('${t.id}')">
           <button class="copy-btn" onclick="submitCode('${t.id}')">确认</button>
         </div>`;
     } else if (t.status === 'success') {
@@ -932,6 +938,15 @@ function renderRebind(tasks) {
         </div>
       </div>`;
   }).join('');
+  Object.keys(drafts).forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    el.value = drafts[id].value;
+    if (drafts[id].focused) {
+      el.focus();
+      try { const p = drafts[id].caret ?? el.value.length; el.setSelectionRange(p, p); } catch (e) {}
+    }
+  });
 }
 
 window.submitCode = async function(id) {

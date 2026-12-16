@@ -1156,6 +1156,11 @@ class RebindManager:
             combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
             result = self._parse_result(combined)
             if result and result.get("ok"):
+                # 换绑完成后删除含 accessToken / Cookie 的明文状态文件（失败时保留以便重试）
+                try:
+                    Path(state_path).unlink(missing_ok=True)
+                except Exception:
+                    pass
                 return True, "换绑成功", "", ""
             err_line = self._extract_error_line(combined)
             if not err_line:
