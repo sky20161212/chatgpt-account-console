@@ -4,8 +4,9 @@
 ChatGPT 账号运维本地网站 —— 后端服务
 
 功能:
-  - 换邮箱（toSub2 登录，支持邮箱 OTP，手动/自动接码）
-  - 换 2FA（toSub2 --setup-totp）
+  - 换邮箱（纯 Python 协议登录 + change_email，支持邮箱 OTP，手动/自动接码）
+  - 换 2FA（纯 Python rebind_account，无需 Node.js）
+  - 纯 Python 协议引擎：仅依赖 curl_cffi，双击启动器即可运行
   - 配置文件驱动（config.json），任意电脑可迁移
   - 最大 N 并行，超出排队
   - 每个任务可单独选择「自动接码」或「手动填码」
@@ -24,7 +25,6 @@ import json
 import os
 import random
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -50,9 +50,6 @@ DEFAULTS = {
     "delay_min_seconds": 3,
     "delay_max_seconds": 8,
     "circuit_breaker_limit": 2,
-    "to_sub2_dir": "extras/toSub2",
-    "rotate_dir": "extras/rotate-2fa",
-    "rebind_script": "extras/toSub2/rebind-tosub2.mjs",
     "port": 8000,
     "max_parallel": 5,
     "mail_server": "https://mail.leadbee.cn",
@@ -82,93 +79,35 @@ def load_config(path):
         except Exception as e:
             print(f"[warn] config.json 解析失败，使用默认配置: {e}")
 
-    # 路径可移植：支持相对路径（相对项目根目录）、环境变量、~；
-    # rebind_script 未填时自动使用 <to_sub2_dir>/rebind-tosub2.mjs。
-    base = p.resolve().parent if p.exists() else ROOT
-    cfg["to_sub2_dir"] = _expand_path(cfg.get("to_sub2_dir"), base)
-    cfg["rotate_dir"] = _expand_path(cfg.get("rotate_dir"), base)
-    if cfg.get("rebind_script"):
-        cfg["rebind_script"] = _expand_path(cfg.get("rebind_script"), base)
-        if not Path(cfg["rebind_script"]).exists():
-            fallback = Path(cfg["to_sub2_dir"]) / "rebind-tosub2.mjs"
-            if fallback.exists():
-                cfg["rebind_script"] = str(fallback)
-    else:
-        cfg["rebind_script"] = str(Path(cfg["to_sub2_dir"]) / "rebind-tosub2.mjs")
+    # 路径可移植：支持相对路径（相对项目根目录）、环境变量、~。
     cfg["_config_path"] = str(p.resolve())
     return cfg
 
 
-def _node_exe_candidates():
-    """按优先级返回可能的 node 可执行文件：环境变量指定 > 内置 runtime/node > PATH > 常见安装位置。"""
-    name = "node.exe" if os.name == "nt" else "node"
-    root = Path(__file__).resolve().parent
-    cands = []
-    for key in ("NODE_BIN", "TOSUB2_NODE_BIN"):
-        override = (os.environ.get(key) or "").strip().strip('"')
-        if override:
-            cands.append(override)
-            break
-    cands.append(str(root / "runtime" / "node" / name))
-    found = shutil.which("node")
-    if found:
-        cands.append(found)
-    if os.name == "nt":
-        for base in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
-            if base:
-                cands.append(os.path.join(base, "nodejs", name))
-        local = os.environ.get("LOCALAPPDATA")
-        if local:
-            cands.append(os.path.join(local, "Programs", "nodejs", name))
-        nvm_symlink = os.environ.get("NVM_SYMLINK")
-        if nvm_symlink:
-            cands.append(os.path.join(nvm_symlink, name))
-        nvm_home = os.environ.get("NVM_HOME") or (
-            os.path.join(os.environ.get("APPDATA"), "nvm") if os.environ.get("APPDATA") else "")
-        if nvm_home and os.path.isdir(nvm_home):
-            try:
-                versions = sorted(
-                    (d for d in os.listdir(nvm_home) if d.lower().startswith("v")), reverse=True)
-                for ver in versions:
-                    cands.append(os.path.join(nvm_home, ver, name))
-            except OSError:
-                pass
-    return cands
+# ---- 协议操作入口（纯 Python，无 Node 依赖）----
+PYOPS_SCRIPT = ROOT / "extras" / "pyops.py"
+GPT2FA_DIR = ROOT / "extras" / "gpt2fa"
 
 
-def find_node():
-    """返回可用的 node 可执行文件路径；找不到返回 None。"""
-    for cand in _node_exe_candidates():
-        if cand and os.path.isfile(cand):
-            return cand
-    return None
+def _py_env(extra=None):
+    """子进程（pyops / logout_all）统一环境：UTF-8 输出，并清掉宿主注入的代理变量。
 
-
-def node_exe():
-    """所有启动 Node 脚本统一用这里的路径，避免只依赖 PATH。"""
-    return find_node() or "node"
-
-
-def _node_env(extra=None):
-    """让 Node 侧脚本复用启动本网站的同一个 Python（curl_cffi 安装在这里）。"""
+    代理由任务显式通过 --proxy 传入，避免“直连”任务被环境变量里的代理悄悄接管。
+    """
     env = dict(os.environ)
-    # 清掉宿主工具（Electron/IDE 终端等）注入的 Node 预加载变量，避免子进程 node 启动异常。
-    for noisy in ("NODE_OPTIONS", "ELECTRON_RUN_AS_NODE"):
-        env.pop(noisy, None)
-    node = find_node()
-    if node:
-        node_dir = os.path.dirname(node)
-        cur_path = env.get("PATH") or ""
-        parts = [p.lower() for p in cur_path.split(os.pathsep) if p]
-        if node_dir.lower() not in parts:
-            env["PATH"] = (node_dir + os.pathsep + cur_path) if cur_path else node_dir
-    if not (env.get("TOSUB2_PYTHON") or "").strip():
-        env["TOSUB2_PYTHON"] = sys.executable
+    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy",
+                "REBIND_PROXY", "CHATGPT_PROXY_URL"):
+        env.pop(key, None)
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUTF8"] = "1"
     if extra:
         env.update(extra)
     return env
+
+
+def _pyops_cmd(*parts):
+    """拼接调用 pyops.py 的子进程命令（使用运行本网站的同一个 Python）。"""
+    return [sys.executable, "-u", str(PYOPS_SCRIPT), *[str(p) for p in parts]]
 
 
 def _no_window():
@@ -742,6 +681,15 @@ def explain_failure(code, message):
         if "缺少 access_token" in msg or "continue_url" in msg:
             return "旧账号登录失败：登录流程被上游拦截（可能触发风控/人机验证）"
         return "旧账号登录失败（请核对邮箱/密码/TOTP）"
+    if code in ("PHONE_REQUIRED", "EMAIL_VERIFY_REQUIRED", "PROXY_ERROR", "RATE_LIMITED", "CHALLENGE_BLOCKED"):
+        hints = {
+            "PHONE_REQUIRED": "该账号要求手机号验证，协议通道无法自动完成",
+            "EMAIL_VERIFY_REQUIRED": "该账号要求先完成邮箱验证码验证，协议通道无法自动完成",
+            "PROXY_ERROR": f"网络/代理连接失败，请确认代理可用后重试（当前代理：{proxy_label()}）",
+            "RATE_LIMITED": "触发上游限流（429），请稍后再试",
+            "CHALLENGE_BLOCKED": "被 Cloudflare 人机校验拦截，请稍后重试或更换代理",
+        }
+        return hints[code]
     if code == "MFA_FAILED":
         if "factor_id" in msg:
             return "2FA 校验失败：未识别到 2FA 因子"
@@ -766,14 +714,18 @@ def explain_rotate_failure(message):
     if not msg:
         return "2FA 更换失败（未知原因）"
     import re as _re
+    m0 = _re.match(r"^\[error\]\s*([A-Z_]+):\s*(.*)$", msg)
+    if m0 and m0.group(1) in ("LOGIN_FAILED", "MFA_FAILED", "PHONE_REQUIRED", "EMAIL_VERIFY_REQUIRED",
+                              "PROXY_ERROR", "RATE_LIMITED", "CHALLENGE_BLOCKED"):
+        return explain_failure(m0.group(1), m0.group(2) or msg)
     if "旧 2FA 密钥不正确" in msg or "2FA 码被拒" in msg:
         return "旧 2FA 密钥不正确（密码通过但 2FA 码被拒），请核对密钥"
     if "密码错误" in msg or "限流" in msg or "invalid_username_or_password" in msg:
         return "密码错误或账号被临时限流（401），请稍后再试"
     if "未提供旧密钥" in msg:
         return "账号已启用 2FA 但未提供旧密钥，无法自动更换"
-    if "找不到 toSub2" in msg or "protocol-login.mjs" in msg:
-        return f"找不到 toSub2 项目目录，请检查 config.json 里的 to_sub2_dir（当前：{CFG.get('to_sub2_dir') if CFG else ''}）"
+    if "找不到协议入口" in msg or "pyops.py" in msg:
+        return "协议入口缺失：请确认 extras/pyops.py 与 extras/gpt2fa 目录完整（重新安装或解压完整包）"
     if "邮箱格式错误" in msg:
         return "邮箱格式错误，请检查输入"
     if "缺少密码" in msg:
@@ -781,7 +733,7 @@ def explain_rotate_failure(message):
     if "缺少旧 2FA" in msg:
         return "缺少旧 2FA 密钥字段"
     if "未找到可用的 Python curl_cffi" in msg or "curl_cffi 环境" in msg or "No module named 'curl_cffi'" in msg:
-        return "找不到带 curl_cffi 的 Python 环境：请用运行本网站同一个 Python 执行 python -m pip install -r extras/toSub2/requirements.txt，或设置 TOSUB2_PYTHON 指向该 python.exe"
+        return "找不到带 curl_cffi 的 Python 环境：请用运行本网站同一个 Python 执行 python -m pip install -r requirements.txt"
     if "代理检测失败" in msg or "SSLError" in msg or "BoringSSL" in msg or "OPENSSL_internal" in msg or "TLS connect error" in msg:
         return f"代理连接失败（SSL 握手异常/中断），已自动重试 3 次仍失败，请更换或重启代理节点后重试（当前：{proxy_label()}）"
     if "代理" in msg and ("失败" in msg or "不可用" in msg or "超时" in msg):
@@ -844,7 +796,7 @@ def explain_logout_failure(message, code=""):
 
 # ---- 换邮箱任务管理器 ----
 class RebindManager:
-    """换邮箱任务：通过 rebind-tosub2.mjs 完成（toSub2 登录 + change_email）。"""
+    """换邮箱任务：通过纯 Python 协议入口完成（登录 + change_email + 邮箱 OTP）。"""
 
     def __init__(self, max_workers):
         self.tasks = {}
@@ -909,11 +861,11 @@ class RebindManager:
                 task["finished"] = time.time()
             return
 
-        if not script.exists():
+        if not PYOPS_SCRIPT.exists():
             with self.lock:
                 task["status"] = "failed"
                 task["step"] = "脚本缺失"
-                task["message"] = f"找不到 rebind-tosub2.mjs: {script}（请检查 config.json 的 rebind_script）"
+                task["message"] = f"找不到协议入口: {PYOPS_SCRIPT}（请确认 extras/pyops.py 与 extras/gpt2fa 完整）"
                 task["finished"] = time.time()
             return
 
@@ -926,18 +878,16 @@ class RebindManager:
             task["step"] = "登录旧账号"
 
         state_path = self._state_path(task_id)
-        cmd = [
-            node_exe(), str(script),
-            "--step", "begin",
+        cmd = _pyops_cmd(
+            "rebind-begin",
             "--old-email", task["old_email"],
             "--password", task["password"],
             "--totp", task["totp_secret"],
             "--new-email", task["new_email"],
-            "--to-sub2-dir", CFG["to_sub2_dir"],
             "--state", str(state_path),
             "--proxy", task_proxy(task),
-        ]
-        # 说明：自动接码不再交给 Node 脚本，统一由本进程用 mail_bridge 取件，
+        )
+        # 说明：自动接码统一由本进程用 mail_bridge 取件，
         # 这样两种模式都走同一条 begin → 取码 → verify 链路，且 refreshToken 刷新可回写。
 
         for attempt in range(1, 4):
@@ -946,7 +896,8 @@ class RebindManager:
                     task["step"] = f"网络波动，重试中（第 {attempt}/3 次）"
                 time.sleep(2)
             try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, encoding="utf-8", env=_node_env(), **_no_window())
+                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300, encoding="utf-8",
+                                      stdin=subprocess.DEVNULL, env=_py_env(), **_no_window())
                 combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
 
                 # 解析最后的 JSON 结果行
@@ -1015,13 +966,16 @@ class RebindManager:
     def _is_transient_network_error(code, err_line):
         """代理偶发断流：开始阶段可安全重试（尚未发码或重发会生成新码）。"""
         low = (err_line or "").lower()
-        if code in ("NOT_ELIGIBLE", "MFA_FAILED"):
+        code_u = (code or "").upper()
+        if code_u in ("NOT_ELIGIBLE", "MFA_FAILED", "PHONE_REQUIRED", "EMAIL_VERIFY_REQUIRED"):
             return False
+        if code_u in ("PROXY_ERROR", "NETWORK_ERROR", "RATE_LIMITED", "CHALLENGE_BLOCKED"):
+            return code_u in ("PROXY_ERROR", "NETWORK_ERROR", "CHALLENGE_BLOCKED")
         markers = (
-            "代理检测失败", "sslerror", "boringssl", "connection closed abruptly",
+            "代理检测失败", "代理连接失败", "网络/代理", "sslerror", "boringssl", "connection closed abruptly",
             "failed to perform", "failed to connect", "econnreset", "etimedout",
-            "curl: (35)", "curl: (56)", "curl: (28)", "socket hang up",
-            "timed out", "econnrefused",
+            "curl: (35)", "curl: (56)", "curl: (28)", "curl: (7)", "socket hang up",
+            "timed out", "econnrefused", "connection refused",
         )
         return any(m in low or m in (err_line or "") for m in markers)
 
@@ -1189,17 +1143,16 @@ class RebindManager:
             task["finished"] = time.time()
 
     def _exec_verify(self, task, state_path, code):
-        """调用 Node verify 阶段，返回 (ok, 中文提示, raw_code, raw_message)。"""
-        script = Path(CFG["rebind_script"])
-        cmd = [
-            node_exe(), str(script),
-            "--step", "verify",
+        """调用 verify 阶段，返回 (ok, 中文提示, raw_code, raw_message)。"""
+        cmd = _pyops_cmd(
+            "rebind-verify",
             "--state", state_path,
             "--code", code.strip(),
             "--proxy", task_proxy(task),
-        ]
+        )
         try:
-            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, encoding="utf-8", env=_node_env(), **_no_window())
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, encoding="utf-8",
+                                  stdin=subprocess.DEVNULL, env=_py_env(), **_no_window())
             combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
             result = self._parse_result(combined)
             if result and result.get("ok"):
@@ -1317,12 +1270,11 @@ class RotateManager:
                 task["finished"] = time.time()
             return
 
-        rotate_script = Path(CFG["rotate_dir"]) / "rotate-2fa.mjs"
-        if not rotate_script.exists():
+        if not PYOPS_SCRIPT.exists():
             with self.lock:
                 task["status"] = "failed"
                 task["step"] = "脚本缺失"
-                task["message"] = f"找不到 rotate-2fa.mjs: {rotate_script}（请检查 config.json 的 rotate_dir）"
+                task["message"] = f"找不到协议入口: {PYOPS_SCRIPT}（请确认 extras/pyops.py 与 extras/gpt2fa 完整）"
                 task["finished"] = time.time()
             return
 
@@ -1334,8 +1286,7 @@ class RotateManager:
             task["started"] = time.time()
             task["step"] = "登录并更换 2FA"
 
-        line = f"{task['email']}----{task['password']}----{task['totp_secret']}"
-        result_path = ROOT / f"tmp_rotate_{task_id}.txt"
+        result_path = ROOT / f"tmp_rotate_{task_id}.json"
         max_attempts = 3
         new_secret = ""
         reason = ""
@@ -1352,24 +1303,26 @@ class RotateManager:
                 except Exception:
                     pass
 
+                cmd = _pyops_cmd(
+                    "rotate2fa",
+                    "--email", task["email"],
+                    "--password", task["password"],
+                    "--totp", task["totp_secret"],
+                    "--out", str(result_path),
+                    "--proxy", task_proxy(task),
+                )
                 proc = subprocess.run(
-                    [node_exe(), str(rotate_script), line,
-                     "--to-sub2-dir", CFG["to_sub2_dir"],
-                     "--output", str(result_path),
-                     "--proxy", task_proxy(task)],
-                    capture_output=True, text=True, timeout=300, encoding="utf-8",
-                    env=_node_env(), **_no_window(),
+                    cmd, capture_output=True, text=True, timeout=300, encoding="utf-8",
+                    stdin=subprocess.DEVNULL, env=_py_env(), **_no_window(),
                 )
                 combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
 
                 new_secret = ""
                 if result_path.exists():
                     try:
-                        content = result_path.read_text(encoding="utf-8-sig")
-                        first = content.strip().splitlines()[0] if content.strip() else ""
-                        parts = first.split("----")
-                        if len(parts) >= 3 and parts[2].strip():
-                            new_secret = parts[2].strip()
+                        data = json.loads(result_path.read_text(encoding="utf-8-sig"))
+                        if isinstance(data, dict) and data.get("ok"):
+                            new_secret = str(data.get("new_secret") or "").strip()
                     except Exception:
                         new_secret = ""
 
@@ -1441,7 +1394,12 @@ class RotateManager:
 
     def _extract_reason(self, combined):
         lines = combined.splitlines()
-        # 优先找含 [error] 或具体错误码的行
+        # pyops 统一输出 [error] CODE: 中文提示
+        for line in lines:
+            s = line.strip()
+            if s.startswith("[error]"):
+                return s
+        # 兼容旧版脚本日志
         for line in lines:
             s = line.strip()
             if not s:
@@ -1620,7 +1578,7 @@ class LogoutManager:
                      "--timeout", "40",
                      "--result", str(result_path)],
                     capture_output=True, text=True, timeout=240, encoding="utf-8",
-                    env=_node_env(), **_no_window(),
+                    env=_py_env(), **_no_window(),
                 )
                 combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
                 data = None
@@ -1713,7 +1671,7 @@ def _jwt_payload(token):
 
 
 def build_cockpit_json(sub2api_data):
-    """把 toSub2 的 sub2api OAuth 导出转换为 Cockpit Tools 可导入的扁平 JSON。"""
+    """把 Codex OAuth 结果（sub2api 结构）转换为 Cockpit Tools 可导入的扁平 JSON。"""
     accounts = (sub2api_data or {}).get("accounts") or []
     if not accounts:
         raise ValueError("Codex OAuth 结果中没有账号")
@@ -1748,6 +1706,22 @@ def explain_cockpit_failure(message, combined=""):
     msg = (message or "").strip()
     log = (combined or "") + "\n" + msg
     low = log.lower()
+
+    # pyops 统一错误码优先（纯 Python 协议入口）
+    code_hints = (
+        ("PHONE_REQUIRED", "该账号尚未绑定手机号：Codex OAuth 授权要求先完成手机号/短信验证，无法自动导出。请先在官方完成手机号绑定后再试"),
+        ("EMAIL_VERIFY_REQUIRED", "上游要求邮箱验证码（该账号可能无密码登录），当前仅支持 密码+TOTP 登录"),
+        ("password_flow_unavailable", "该账号只支持邮箱验证码登录，未开放密码通道"),
+        ("LOGIN_FAILED", "账号密码错误或该账号未开放密码登录，请核对旧邮箱与密码"),
+        ("MFA_FAILED", "2FA 校验失败：TOTP 密钥错误或时间不同步"),
+        ("CHALLENGE_BLOCKED", "被 Cloudflare 人机校验拦截，请稍后重试或更换代理"),
+        ("RATE_LIMITED", "触发上游限流（429），请稍后再试"),
+        ("PROXY_ERROR", f"网络/代理连接失败，请确认代理可用后重试（当前代理：{proxy_label()}）"),
+        ("TOKEN_EXCHANGE_FAILED", "Codex OAuth 授权码兑换失败（授权码可能失效或已被使用），请重试"),
+    )
+    for code, hint in code_hints:
+        if code.lower() in low:
+            return hint
 
     # 未绑定手机号（无交互输入时，脚本会停在手机号提示/EOF）
     phone_markers = (
@@ -1801,7 +1775,7 @@ def explain_cockpit_failure(message, combined=""):
 
 # ---- Cockpit JSON 导出任务管理器 ----
 class CockpitManager:
-    """通过 toSub2 完成 Codex OAuth，导出 Cockpit Tools 可导入的 JSON。"""
+    """通过纯 Python Codex OAuth（PKCE）授权，导出 Cockpit Tools 可导入的 JSON。"""
 
     def __init__(self, max_workers):
         self.tasks = {}
@@ -1853,12 +1827,11 @@ class CockpitManager:
                 task["finished"] = time.time()
             return
 
-        login_script = Path(CFG["to_sub2_dir"]) / "src" / "protocol-login.mjs"
-        if not login_script.exists():
+        if not PYOPS_SCRIPT.exists():
             with self.lock:
                 task["status"] = "failed"
                 task["step"] = "脚本缺失"
-                task["message"] = f"找不到 toSub2 登录脚本: {login_script}（请检查 config.json 的 to_sub2_dir）"
+                task["message"] = f"找不到协议入口: {PYOPS_SCRIPT}（请确认 extras/pyops.py 与 extras/gpt2fa 完整）"
                 task["finished"] = time.time()
             return
 
@@ -1872,17 +1845,15 @@ class CockpitManager:
 
         sub2api_path = self.out_dir / f"cockpit_{task_id}.sub2api.json"
         checkpoint_path = Path(str(sub2api_path) + ".checkpoint.json")
-        cmd = [
-            node_exe(), str(login_script),
+        cmd = _pyops_cmd(
+            "cockpit",
             "--email", task["email"],
-            "--output-mode", "sub2api",
-            "--sub2api-out", str(sub2api_path),
+            "--password", task["password"],
+            "--totp", task["totp_secret"],
+            "--out", str(sub2api_path),
             "--proxy", task_proxy(task),
-        ]
-        env = _node_env({
-            "CHATGPT_LOGIN_PASSWORD": task["password"],
-            "CHATGPT_TOTP_SECRET": task["totp_secret"],
-        })
+        )
+        env = _py_env()
 
         try:
             for attempt in range(1, 4):
@@ -1928,9 +1899,17 @@ class CockpitManager:
                         break
                 if not err_line:
                     err_line = combined.strip()[-400:] or f"脚本异常退出（退出码 {proc.returncode}，无输出）"
-                # 依据完整日志判断是否未绑定手机号；这类错误不重试
-                phone_required = "[4/5] Phone binding is required" in combined or "Phone number, E.164" in combined
-                if attempt < 3 and not phone_required and RebindManager._is_transient_network_error("", err_line):
+                # 依据完整日志判断是否属于不可重试的账号资格类错误
+                blocked = any(k in combined for k in (
+                    "PHONE_REQUIRED", "phone_required", "EMAIL_VERIFY_REQUIRED",
+                    "password_flow_unavailable", "NOT_ELIGIBLE", "MFA_FAILED", "LOGIN_FAILED",
+                ))
+                err_code = ""
+                if ":" in err_line:
+                    maybe = err_line.split(":", 1)[0].strip()
+                    if maybe and " " not in maybe:
+                        err_code = maybe
+                if attempt < 3 and not blocked and RebindManager._is_transient_network_error(err_code, err_line):
                     continue
                 with self.lock:
                     task["status"] = "failed"
@@ -2079,18 +2058,8 @@ def _module_available(name):
         return False
 
 
-def _cmd_version(cmd):
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=6, encoding="utf-8",
-                              env=_node_env(), **_no_window())
-        text = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
-        return (text[0].strip() if text else ""), proc.returncode
-    except Exception as exc:
-        return str(exc), -1
-
-
 def build_doctor_report(include_egress=True):
-    """检查运行环境（Python / Node / 脚本 / 依赖 / 配置 / 代理出口），返回逐项结果。"""
+    """检查运行环境（Python / 协议模块 / 配置 / 代理出口），返回逐项结果。纯 Python，无需 Node。"""
     checks = []
 
     def add(cid, name, status, detail, hint=""):
@@ -2108,45 +2077,16 @@ def build_doctor_report(include_egress=True):
         add("curl_cffi", "curl_cffi 依赖", "error", "未安装",
             "在运行本网站的同一个 Python 中执行: python -m pip install -r requirements.txt")
 
-    # Node 与 node_modules
-    node_path = find_node() or "node"
-    node_ver, node_rc = _cmd_version([node_path, "--version"])
-    if node_rc == 0 and node_ver:
-        m = re.match(r"v?(\d+)", node_ver)
-        major = int(m.group(1)) if m else 0
-        if major >= 20:
-            add("node", "Node.js", "ok", f"{node_ver} · {node_path}")
-        elif major > 0:
-            add("node", "Node.js", "warn", f"{node_ver}（低于 20）· {node_path}",
-                "建议升级到 Node.js 20 及以上")
-        else:
-            add("node", "Node.js", "warn", f"无法识别版本: {node_ver} · {node_path}")
-    else:
-        add("node", "Node.js", "error",
-            f"未找到 node: {node_ver or node_path}",
-            "安装 Node.js 20+ 并确保已加入 PATH，或把便携版 node.exe 放到 runtime/node/ 下")
-
-    tosub_dir = Path(CFG.get("to_sub2_dir") or "")
-    nm_dir = tosub_dir / "node_modules"
-    if (nm_dir / "tough-cookie").exists():
-        add("node_modules", "toSub2 Node 依赖", "ok", "node_modules 已安装")
-    elif nm_dir.exists():
-        add("node_modules", "toSub2 Node 依赖", "warn", "node_modules 存在但缺少 tough-cookie",
-            "在 extras/toSub2 下执行 npm ci 重新安装依赖")
-    else:
-        add("node_modules", "toSub2 Node 依赖", "error", f"未找到 {nm_dir}",
-            "在 extras/toSub2 下执行 npm ci（首次必做）")
-
-    # 关键脚本与文件
-    login_script = tosub_dir / "src" / "protocol-login.mjs"
-    rebind_script = Path(CFG.get("rebind_script") or (tosub_dir / "rebind-tosub2.mjs"))
-    rotate_script = Path(CFG.get("rotate_dir") or "") / "rotate-2fa.mjs"
+    # 关键脚本与文件（全部为 Python 模块，无 Node 依赖）
+    pyops_script = PYOPS_SCRIPT
     logout_script = ROOT / "extras" / "gpt2fa" / "logout_all.py"
     for cid, name, path, hint in (
-        ("to_sub2", "toSub2 目录", tosub_dir, "修改 config.json 的 to_sub2_dir 指向正确目录"),
-        ("protocol_login", "Codex 登录脚本 protocol-login.mjs", login_script, "确认 extras/toSub2 完整"),
-        ("rebind_script", "邮箱换绑脚本 rebind-tosub2.mjs", rebind_script, "检查 config.json 的 rebind_script"),
-        ("rotate_script", "2FA 更换脚本 rotate-2fa.mjs", rotate_script, "检查 config.json 的 rotate_dir"),
+        ("pyops", "协议入口 pyops.py", pyops_script, "确认 extras/pyops.py 完整"),
+        ("gpt2fa", "协议模块目录 extras/gpt2fa", GPT2FA_DIR, "确认 extras/gpt2fa 完整"),
+        ("oauth_codex", "Codex OAuth 模块 oauth_codex.py", GPT2FA_DIR / "oauth_codex.py", "确认 extras/gpt2fa 完整"),
+        ("email_rebind", "邮箱换绑模块 email_rebind.py", GPT2FA_DIR / "email_rebind.py", "确认 extras/gpt2fa 完整"),
+        ("rebind", "2FA 更换模块 rebind.py", GPT2FA_DIR / "rebind.py", "确认 extras/gpt2fa 完整"),
+        ("protocol_login", "协议登录模块 protocol_login.py", GPT2FA_DIR / "protocol_login.py", "确认 extras/gpt2fa 完整"),
         ("logout_script", "退出所有登录脚本 logout_all.py", logout_script, "确认 extras/gpt2fa 完整"),
     ):
         if path.exists():
@@ -2499,8 +2439,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 "delay_min_seconds": CFG.get("delay_min_seconds"),
                 "delay_max_seconds": CFG.get("delay_max_seconds"),
                 "circuit_breaker_limit": CFG.get("circuit_breaker_limit"),
-                "to_sub2_dir": CFG.get("to_sub2_dir"),
-                "rotate_dir": CFG.get("rotate_dir"),
+                "engine": "python",
                 "max_parallel": CFG.get("max_parallel"),
                 "port": CFG.get("port"),
             })
@@ -2859,11 +2798,8 @@ def main():
     print(f"[i] ChatGPT 账号运维网站已启动: http://127.0.0.1:{port}")
     print(f"[i] 最大并行: {max_parallel}，超出自动排队")
     print(f"[i] 代理: {proxy_label()}")
-    print(f"[i] toSub2 目录: {CFG.get('to_sub2_dir')}")
-    print(f"[i] 换绑脚本: {CFG.get('rebind_script')} (存在: {Path(CFG['rebind_script']).exists()})")
-    print(f"[i] 2FA 脚本: {Path(CFG['rotate_dir'])/'rotate-2fa.mjs'} (存在: {(Path(CFG['rotate_dir'])/'rotate-2fa.mjs').exists()})")
-    login_script = Path(CFG['to_sub2_dir']) / 'src' / 'protocol-login.mjs'
-    print(f"[i] Cockpit 导出登录脚本: {login_script} (存在: {login_script.exists()})")
+    print(f"[i] 协议引擎: 纯 Python（无需 Node.js）")
+    print(f"[i] 协议入口: {PYOPS_SCRIPT} (存在: {PYOPS_SCRIPT.exists()})")
     logout_script = ROOT / 'extras' / 'gpt2fa' / 'logout_all.py'
     print(f"[i] 退出登录脚本: {logout_script} (存在: {logout_script.exists()})")
     try:

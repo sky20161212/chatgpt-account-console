@@ -320,65 +320,105 @@ class DoctorTests(unittest.TestCase):
     def test_doctor_report_without_egress(self):
         app.CFG = {
             "proxy": "auto", "_config_path": str(ROOT / "config.example.json"),
-            "to_sub2_dir": str(ROOT / "extras" / "toSub2"),
-            "rotate_dir": str(ROOT / "extras" / "rotate-2fa"),
-            "rebind_script": str(ROOT / "extras" / "toSub2" / "rebind-tosub2.mjs"),
             "proxy_pool": "127.0.0.1:7890\n127.0.0.1:7891",
             "delay_min_seconds": 3, "delay_max_seconds": 8, "circuit_breaker_limit": 2,
         }
         app._proxy_state.update(at=0.0, url="", source="")
         rep = app.build_doctor_report(include_egress=False)
         ids = {c["id"] for c in rep["checks"]}
-        for cid in ("python", "curl_cffi", "node", "node_modules", "to_sub2",
-                    "protocol_login", "rebind_script", "rotate_script", "logout_script",
+        for cid in ("python", "curl_cffi", "pyops", "gpt2fa", "oauth_codex",
+                    "email_rebind", "rebind", "protocol_login", "logout_script",
                     "config", "proxy"):
             self.assertIn(cid, ids)
+        # 纯 Python 引擎：自检里不应再出现任何 Node 相关检查
+        for cid in ("node", "node_modules", "to_sub2", "rotate_script"):
+            self.assertNotIn(cid, ids)
         self.assertIn(rep["overall"], ("ok", "warn", "error"))
         self.assertEqual(rep["ok"] + rep["warn"] + rep["error"], len(rep["checks"]))
         proxy_check = next(c for c in rep["checks"] if c["id"] == "proxy")
         self.assertIn("代理池 2 个", proxy_check["detail"])
+        for cid in ("pyops", "gpt2fa", "oauth_codex", "email_rebind", "rebind", "protocol_login"):
+            self.assertEqual(next(c for c in rep["checks"] if c["id"] == cid)["status"], "ok")
 
-    def test_node_env_strips_host_preload(self):
-        old = {k: app.os.environ.get(k) for k in ("NODE_OPTIONS", "ELECTRON_RUN_AS_NODE")}
+    def test_py_env_strips_injected_proxy(self):
+        keys = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy",
+                "all_proxy", "REBIND_PROXY", "CHATGPT_PROXY_URL")
+        old = {k: app.os.environ.get(k) for k in keys}
+        app.os.environ["HTTPS_PROXY"] = "http://127.0.0.1:13080"
         app.os.environ["NODE_OPTIONS"] = "--require=some-host-preload.js"
-        app.os.environ["ELECTRON_RUN_AS_NODE"] = "1"
         try:
-            env = app._node_env({"EXTRA": "1"})
-            self.assertNotIn("NODE_OPTIONS", env)
-            self.assertNotIn("ELECTRON_RUN_AS_NODE", env)
+            env = app._py_env({"EXTRA": "1"})
+            for k in keys:
+                self.assertNotIn(k, env)
             self.assertEqual(env.get("EXTRA"), "1")
-            self.assertEqual(env.get("TOSUB2_PYTHON"), app.sys.executable)
             self.assertEqual(env.get("PYTHONUTF8"), "1")
+            self.assertEqual(env.get("PYTHONIOENCODING"), "utf-8")
         finally:
             for k, v in old.items():
                 if v is None:
                     app.os.environ.pop(k, None)
                 else:
                     app.os.environ[k] = v
+            app.os.environ.pop("NODE_OPTIONS", None)
 
-    def test_node_candidates_prefer_override_then_bundled_runtime(self):
-        saved = {k: app.os.environ.get(k) for k in ("NODE_BIN", "TOSUB2_NODE_BIN")}
-        app.os.environ["NODE_BIN"] = r"C:\custom\node.exe"
+    def test_pyops_cmd_uses_current_python(self):
+        cmd = app._pyops_cmd("cockpit", "--email", "a@b.com", "--proxy", "")
+        self.assertEqual(cmd[0], app.sys.executable)
+        self.assertEqual(cmd[1:3], ["-u", str(app.PYOPS_SCRIPT)])
+        self.assertEqual(cmd[3], "cockpit")
+        self.assertIn("--email", cmd)
+        self.assertTrue(app.PYOPS_SCRIPT.exists())
+
+
+class PyOpsContractTests(unittest.TestCase):
+    """pyops 输出协议与 app 侧解析的离线契约测试。"""
+
+    def test_pyops_module_imports(self):
+        sys.path.insert(0, str(ROOT / "extras"))
         try:
-            cands = app._node_exe_candidates()
-            self.assertEqual(cands[0], r"C:\custom\node.exe")
-            self.assertIn("runtime", cands[1])
-            self.assertTrue(cands[1].endswith("node.exe") or cands[1].endswith("node"))
-            # PATH 里的 node（若本机存在）也应出现在候选里
-            if app.shutil.which("node"):
-                self.assertIn(app.shutil.which("node"), cands)
+            import pyops  # noqa: F401
+            from gpt2fa import oauth_codex, email_rebind, rebind  # noqa: F401
+            self.assertEqual(oauth_codex.CODEX_CLIENT_ID, app.SUB2API_CLIENT_ID)
+            self.assertTrue(callable(email_rebind.begin_email_rebind))
+            self.assertTrue(callable(rebind.rebind_account))
         finally:
-            for k, v in saved.items():
-                if v is None:
-                    app.os.environ.pop(k, None)
-                else:
-                    app.os.environ[k] = v
-        found = app.find_node()
-        if found:
-            self.assertTrue(app.os.path.isfile(found))
-            self.assertEqual(app.node_exe(), found)
-        else:
-            self.assertEqual(app.node_exe(), "node")
+            sys.path.remove(str(ROOT / "extras"))
+
+    def test_cockpit_output_fits_build_cockpit_json(self):
+        """模拟 pyops cockpit --out 写出的 sub2api 结构，app 能直接转换。"""
+        access = _fake_jwt({"email": "a@b.com", "exp": 1900000000})
+        payload = {
+            "version": 1,
+            "accounts": [{
+                "email": "a@b.com",
+                "credentials": {
+                    "id_token": _fake_jwt({"email": "a@b.com"}),
+                    "access_token": access,
+                    "refresh_token": "rt-123",
+                    "chatgpt_account_id": "acct-1",
+                    "email": "a@b.com",
+                },
+                "extra": {"chatgpt_account_id": "acct-1", "email": "a@b.com"},
+            }],
+        }
+        obj = app.build_cockpit_json(payload)
+        self.assertEqual(obj["type"], "codex")
+        self.assertEqual(obj["refresh_token"], "rt-123")
+        self.assertEqual(obj["account_id"], "acct-1")
+        self.assertEqual(obj["email"], "a@b.com")
+
+    def test_pyops_invalid_email_fails_fast(self):
+        import subprocess
+        proc = subprocess.run(
+            [app.sys.executable, "-u", str(app.PYOPS_SCRIPT), "rebind-begin",
+             "--old-email", "not-an-email", "--password", "x", "--totp", "ABCDEFGHIJKLMNOP",
+             "--new-email", "b@example.com", "--state", str(ROOT / "work" / "no_such_state.json")],
+            capture_output=True, text=True, timeout=30, encoding="utf-8",
+            env=app._py_env(),
+        )
+        out = (proc.stdout or "") + (proc.stderr or "")
+        self.assertIn("[error]", out)
+        self.assertIn("LOGIN_FAILED", out)
 
 
 if __name__ == "__main__":

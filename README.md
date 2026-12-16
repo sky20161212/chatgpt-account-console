@@ -6,7 +6,7 @@
 
 [![License](https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)](#环境要求)
-[![Node](https://img.shields.io/badge/node-20%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white)](#环境要求)
+[![ZeroNode](https://img.shields.io/badge/runtime-纯%20Python%20·%20无需%20Node-16a34a?style=flat-square)](#环境要求)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0ea5e9?style=flat-square)](#环境要求)
 [![Proxy](https://img.shields.io/badge/proxy-auto-10b981?style=flat-square)](#代理自动出站默认-proxy-auto)
 [![Local](https://img.shields.io/badge/仅本机-127.0.0.1%3A8000-6366f1?style=flat-square)](#安全与隐私)
@@ -34,7 +34,7 @@
 - **更换 2FA（TOTP）**：协议登录后 enroll 新的 TOTP 密钥，成功后输出新密钥。
 - **导出 Cockpit JSON**：走完 Codex OAuth，生成 Cockpit Tools 可直接导入的扁平 token JSON。
 - **退出所有登录**：调用 `/backend-api/accounts/logout_all` 撤销该账号在所有设备上的会话，并显示登出前活跃设备数。
-- **环境自检（Doctor）**：一键检查 Python / Node 依赖、协议脚本、配置文件、代理配置与出口连通性，给出逐项状态与修复建议。
+- **环境自检（Doctor）**：一键检查 Python 版本与 `curl_cffi`、纯 Python 协议模块、配置文件、代理配置与出口连通性，给出逐项状态与修复建议。
 - **多格式导出中心**：把 Cockpit 授权成功的账号转换为 Cockpit Tools、Codex 官方 `auth.json`、Sub2API v1、CPA / CLIProxyAPI、Session JSON、PAT JSON、纯 RT / AT 清单等格式，并汇总各页签成功结果导出。
 
 设计取向是 **「零配置、纯本地、可批量」**：
@@ -85,7 +85,7 @@
 | **自动代理出站** | `proxy: "auto"` 自动检测可用出口：环境变量 → 系统代理 → 本机常见代理端口握手探测 → 直连，结果缓存 15 秒；也支持固定地址或强制直连 |
 | **代理池轮换 & 出口检测** | 配置页可填多行代理池（`host:port:user:pass` / `http://` / `socks5h://`），新任务按提交顺序轮询；支持「检测当前出口」显示出口 IP、地区、运营商与延迟，并提示受限地区 / 机房 ASN 风险 |
 | **随机间隔 & 风控熔断** | 多任务同时排队/运行时，后续任务开始前随机等待 `delay_min_seconds ~ delay_max_seconds` 秒；遇到 429 / Cloudflare / Turnstile / 人机验证等信号连续达到 `circuit_breaker_limit` 次后自动熔断，跳过剩余排队任务并给出中文提示 |
-| **环境自检 Doctor** | 一键检查 Python 版本与 `curl_cffi`、Node 版本、`node_modules` 依赖、toSub2 / 2FA / 退出登录脚本、配置文件、代理与出口连通性，逐项显示状态、详情与修复建议 |
+| **环境自检 Doctor** | 一键检查 Python 版本与 `curl_cffi`、`pyops.py` 协议入口、`gpt2fa` 各协议模块、退出登录脚本、配置文件、代理与出口连通性，逐项显示状态、详情与修复建议 |
 | **多格式导出中心** | 把 Cockpit 导出成功的账号转换为 Cockpit Tools、Codex 官方 `auth.json`、Sub2API v1 导入包、CPA / CLIProxyAPI（JSON / JSONL / 分账号 ZIP）、Session JSON、PAT JSON、纯 refresh_token / access_token 清单；并支持账号素材 TXT / CSV、2FA 更换结果、邮箱换绑结果的批量导出 |
 | **配置可视化** | 代理模式、代理池、随机间隔、熔断阈值可在「配置」页签直接修改并写回 `config.json`，保存后立即生效，无需重启 |
 | **任务与结果** | 每个页签独立队列与最大并行数；任务级状态、阶段日志与中文错误提示；成功后按页签复制或导出结果 |
@@ -101,27 +101,24 @@ flowchart LR
     Q["任务队列<br/>Rebind / Rotate / Cockpit / Logout<br/>各自并发 + 最大并行数"]
     PROXY["自动代理检测<br/>env → 系统代理 → 本机端口探测 → 直连"]
     MAIL["mail_bridge.py<br/>新邮箱取件 / 6 位验证码提取"]
-    TOSUB["extras/toSub2<br/>rebind-tosub2.mjs · protocol-login.mjs"]
-    ROT["extras/rotate-2fa<br/>rotate-2fa.mjs"]
-    G2F["extras/gpt2fa<br/>chatgpt_ops.py · logout_all"]
+    PYOPS["extras/pyops.py<br/>cockpit · rotate2fa · rebind"]
+    G2F["extras/gpt2fa<br/>oauth_codex · email_rebind · rebind · protocol_login · logout_all"]
     OAI["OpenAI 官方端点<br/>auth.openai.com · chatgpt.com/backend-api"]
 
     UI --> API
     API --> Q
     Q --> PROXY
     Q --> MAIL
-    Q --> TOSUB
-    Q --> ROT
+    Q --> PYOPS
     Q --> G2F
+    PYOPS --> G2F
     PROXY -. 可选代理出口 .-> OAI
-    TOSUB --> OAI
-    ROT --> OAI
     G2F --> OAI
     MAIL -. 取件 API .-> MAILLB["mail.leadbee.cn"]
 ```
 
 - **后端 `app.py`**：纯标准库 `ThreadingHTTPServer`，负责静态页面、任务队列、代理检测、取件、导出与所有 `/api/*` 接口。
-- **协议脚本**：`extras/` 下 vendored 三个 Node/Python 模块（toSub2、rotate-2fa、gpt2fa），由 `app.py` 以子进程方式调用，不修改原始仓库结构。
+- **协议脚本**：`extras/pyops.py` 是统一子进程入口，`extras/gpt2fa/` 是纯 Python 协议模块（curl_cffi 实现 TLS 指纹与登录/换绑/2FA/OAuth），**不依赖 Node.js、npm 或 node_modules**。
 - **前端 `index.html`**：单文件，无构建步骤、无 npm 依赖，打开即可用。
 
 ---
@@ -142,19 +139,18 @@ chatgpt-account-console/
 │   ├── ConsoleLauncher.cs      # Windows 无控制台启动器源码（托盘驻留、自动开浏览器）
 │   └── build.ps1               # 用系统自带 .NET 编译器重新生成 exe
 ├── extras/
-│   ├── toSub2/                 # 协议登录 / 换绑桥接 / Codex 授权（vendored，MIT）
-│   ├── rotate-2fa/             # 2FA 更换脚本（vendored）
-│   └── gpt2fa/                 # 退出所有登录协议模块（vendored 自 gpt-2fa-porter / CodexPanel，MIT）
+│   ├── pyops.py                # 统一协议入口（cockpit / rotate2fa / rebind，纯 Python）
+│   └── gpt2fa/                 # 协议登录 / OAuth / 换绑 / 2FA / 退出登录模块（MIT）
 ├── tests/
 │   ├── test_proxy.py           # 代理自动检测离线单测（不访问网络）
-│   └── test_features.py        # 代理池 / 熔断 / 环境自检 / 导出中心离线单测
-├── .github/workflows/ci.yml    # CI：语法检查 + 离线单测 + Node 脚本语法检查
+│   └── test_features.py        # 代理池 / 熔断 / 环境自检 / 导出中心 / 协议入口离线单测
+├── .github/workflows/ci.yml    # CI：Python 语法检查 + 离线单测
 ├── 先看这里.txt                # 给非开发者的简要上手说明
 ├── LICENSE                     # MIT License
 └── README.md
 ```
 
-> `extras/toSub2/node_modules`、`config.json`、`accounts.txt`、`rebind_tasks.txt`、`work/`、`*.exe` 等运行时 / 敏感文件均已加入 `.gitignore`，不会也不应提交到仓库。
+> `config.json`、`accounts.txt`、`rebind_tasks.txt`、`work/`、`runtime/`、`*.exe` 等运行时 / 敏感文件均已加入 `.gitignore`，不会也不应提交到仓库。
 
 ---
 
@@ -164,12 +160,12 @@ chatgpt-account-console/
 |---|---|---|
 | **操作系统** | Windows / macOS / Linux | Windows 可选用双击 exe 启动器 |
 | **Python** | 3.10+ | `app.py` 本身只用标准库；协议登录需要 `curl_cffi` |
-| **Node.js** | 20+ | 需要先在 `extras/toSub2` 下执行 `npm ci` |
+| **Node.js** | ❌ 不需要 | 全部协议操作已改为纯 Python，无需安装 Node / npm / node_modules |
 | **网络出口** | 可访问 `chatgpt.com` / `auth.openai.com` | 代理软件或 TUN 均可，`proxy: auto` 会自动识别 |
 | **新邮箱取件** | 支持 `mail.leadbee.cn/api`（可改） | 仅自动接码模式需要 |
-| **首次安装依赖** | 可访问 `registry.npmjs.org` 与 PyPI | 装完后运行不再需要联网下载依赖 |
+| **首次安装依赖** | 可访问 PyPI | 只需 `pip install -r requirements.txt`，装完后运行不再需要联网下载依赖 |
 
-> **绿色版（无需安装 Python / Node）**：如果目录里放好了 `runtime/python/`（嵌入式 Python 3.11 + `curl_cffi`）和 `runtime/node/node.exe`（便携 Node 20+），Windows 启动器与程序会优先使用这些自带运行时，本机不装 Python、Node.js 也能双击 `ChatGPT账号运维台.exe` 直接运行。`runtime/` 已在 `.gitignore` 中不入库，可从发行包获取或自行制作。
+> **绿色版（无需安装 Python）**：目录里放好 `runtime/python/`（嵌入式 Python 3.11 + `curl_cffi`）后，Windows 启动器会优先使用它，本机不装 Python 也能双击 `ChatGPT账号运维台.exe` 直接运行；`runtime/` 已在 `.gitignore` 中不入库，可从发行包获取或自行制作。整个程序只依赖 Windows 自带的 .NET Framework 4.8（启动器）与自带 Python，无 Electron、无 WebView2、无需管理员权限。
 
 ---
 
@@ -182,15 +178,12 @@ cd chatgpt-account-console
 # 1) Python 依赖
 python -m pip install -r requirements.txt
 
-# 2) toSub2 的 Node 依赖（首次必做）
-cd extras/toSub2 && npm ci && cd ../..
-
-# 3) 生成本地配置与数据文件（按需修改）
+# 2) 生成本地配置与数据文件（按需修改）
 cp config.example.json config.json
 cp accounts.example.txt accounts.txt
 cp rebind_tasks.example.txt rebind_tasks.txt
 
-# 4) 启动
+# 3) 启动
 python app.py --config config.json
 # 或 Windows 双击 start.bat；macOS / Linux 执行 ./start.sh
 ```
@@ -263,9 +256,6 @@ http://user:pass@host:port
 | `delay_min_seconds` | `3` | 多任务同时排队/运行时，后续任务开始前的最小随机等待秒数（0~60） |
 | `delay_max_seconds` | `8` | 最大随机等待秒数（0~120，自动修正为不小于最小值） |
 | `circuit_breaker_limit` | `2` | 同一队列连续风控次数达到该值后自动熔断剩余任务；`0` 关闭（1~20） |
-| `to_sub2_dir` | `extras/toSub2` | toSub2 目录；支持相对路径（相对 `config.json` 所在目录）、绝对路径、`~`、环境变量 |
-| `rotate_dir` | `extras/rotate-2fa` | 2FA 更换工具目录（需含 `rotate-2fa.mjs`） |
-| `rebind_script` | `extras/toSub2/rebind-tosub2.mjs` | 换绑桥接脚本；留空或路径不存在时自动回退到 `<to_sub2_dir>/rebind-tosub2.mjs` |
 | `port` | `8000` | 监听端口（只绑定 `127.0.0.1`） |
 | `max_parallel` | `5` | 每个页签独立队列的最大并行数，超出自动排队 |
 | `mail_server` | `https://mail.leadbee.cn` | 新邮箱取件服务地址（自动拼接 `/api`） |
@@ -305,7 +295,7 @@ http://user:pass@host:port
 
 ### C. Cockpit JSON 导出
 
-输入 `邮箱----密码----2FA密钥`，通过 toSub2 完成 Codex OAuth 并生成 Cockpit 扁平 JSON，可单个下载/复制或导出全部成功账号。仅支持**已绑定手机号**的账号；导出文件含可直接使用的登录令牌，请按密码文件保管。
+输入 `邮箱----密码----2FA密钥`，由纯 Python 的 Codex OAuth（PKCE）模块完成授权并生成 Cockpit 扁平 JSON，可单个下载/复制或导出全部成功账号。仅支持**已绑定手机号**的账号；导出文件含可直接使用的登录令牌，请按密码文件保管。
 
 ### D. 退出所有登录
 
@@ -316,8 +306,7 @@ http://user:pass@host:port
 切换到「环境自检」页签会自动检测（也可点击「重新检测」）：
 
 - Python 版本、`curl_cffi` 依赖
-- Node.js 版本、`extras/toSub2/node_modules` 是否安装
-- toSub2 目录、`protocol-login.mjs`、`rebind-tosub2.mjs`、`rotate-2fa.mjs`、`logout_all.py` 是否存在
+- `pyops.py` 协议入口、`gpt2fa` 目录、`oauth_codex.py` / `email_rebind.py` / `rebind.py` / `protocol_login.py` / `logout_all.py` 是否完整
 - `config.json` 是否存在、当前代理与代理池数量
 - 实际出口 IP、地区、运营商与延迟（含受限地区 / 机房 ASN 提示）
 
@@ -350,15 +339,15 @@ http://user:pass@host:port
 </details>
 
 <details>
-<summary><strong>3. 提示缺少 Node 依赖（<code>Cannot find module 'tough-cookie'</code>）？</strong></summary>
+<summary><strong>3. 提示协议入口 / 模块缺失？</strong></summary>
 
-在 `extras/toSub2` 下执行 `npm ci`。
+确认 `extras/pyops.py` 与 `extras/gpt2fa/` 目录完整（重新解压完整发行包即可）。本项目不需要 Node.js、npm 或 `node_modules`。
 </details>
 
 <details>
 <summary><strong>4. 提示缺少 <code>curl_cffi</code>？</strong></summary>
 
-在运行本网站的同一个 Python 里执行 `pip install -r requirements.txt`；若用 Conda / 多 Python，可设置环境变量 `TOSUB2_PYTHON` 指向正确的 `python.exe`。
+在运行本网站的同一个 Python 里执行 `pip install -r requirements.txt`；若用 Conda / 多 Python，请确保启动器与之使用同一个 `python.exe`（绿色版可直接使用自带的 `runtime/python/python.exe`）。
 </details>
 
 <details>
@@ -398,9 +387,9 @@ http://user:pass@host:port
 </details>
 
 <details>
-<summary><strong>11. 环境自检提示 toSub2 Node 依赖缺失？</strong></summary>
+<summary><strong>11. 环境自检提示协议模块缺失？</strong></summary>
 
-在 `extras/toSub2` 目录执行 `npm ci`，完成后点「重新检测」。若提示 `curl_cffi` 缺失，请用运行本网站的同一个 Python 执行 `python -m pip install -r requirements.txt`。
+重新解压完整发行包，确认 `extras/pyops.py` 和 `extras/gpt2fa/` 下的 `oauth_codex.py`、`email_rebind.py`、`rebind.py`、`protocol_login.py`、`logout_all.py` 都在，完成后点「重新检测」。若提示 `curl_cffi` 缺失，请用运行本网站的同一个 Python 执行 `python -m pip install -r requirements.txt`。
 </details>
 
 ---
@@ -419,16 +408,11 @@ http://user:pass@host:port
 ## 开发与测试
 
 ```bash
-# 1) 后端与取件脚本语法检查
-python -m py_compile app.py mail_bridge.py
+# 1) 后端、取件与协议入口语法检查
+python -m py_compile app.py mail_bridge.py extras/pyops.py extras/gpt2fa/*.py
 
-# 2) 离线单元测试（代理自动检测 + 代理池 / 熔断 / 环境自检 / 导出中心，共 28 项，不访问网络）
+# 2) 离线单元测试（代理自动检测 + 代理池 / 熔断 / 环境自检 / 导出中心 / 协议入口，共 32 项，不访问网络）
 python -m unittest discover -s tests -v
-
-# 3) vendored Node 脚本语法检查（需 Node 20+）
-node --check extras/toSub2/rebind-tosub2.mjs
-node --check extras/rotate-2fa/rotate-2fa.mjs
-node --check extras/toSub2/src/protocol-login.mjs
 ```
 
 以上步骤已配置在 GitHub Actions（`.github/workflows/ci.yml`），每次 push / PR 自动运行。提交前请确认不包含任何真实邮箱、密码、Token、2FA 密钥、代理地址或本机绝对路径。
@@ -438,9 +422,9 @@ node --check extras/toSub2/src/protocol-login.mjs
 ## 第三方组件与许可
 
 - 本项目以 **[MIT License](LICENSE)** 开源。
-- [`toSub2`](https://github.com/poxiao33/toSub2)（MIT）— 协议登录、换绑桥接与 Codex 授权基础，见 `extras/toSub2/LICENSE`。
-- `extras/rotate-2fa/` — 从 toSub2 提取的 2FA 更换脚本（MIT）。
-- `extras/gpt2fa/` — 退出所有登录协议模块，vendored 自 gpt-2fa-porter / [CodexPanel](https://github.com/myutan8/CodexPanel)（MIT），见 `extras/gpt2fa/LICENSE`。
+- [`toSub2`](https://github.com/poxiao33/toSub2)（MIT）— 早期版本协议登录与换绑桥接的来源，现已被纯 Python 实现替代，仅保留许可致谢。
+- [CodexPanel](https://github.com/myutan8/CodexPanel)（MIT）— 纯 Python 协议助手与邮箱换绑 / 2FA 更换模块的设计参考。
+- `extras/gpt2fa/` — 纯 Python 协议模块（vendored 自 gpt-2fa-porter / CodexPanel，MIT），见 `extras/gpt2fa/LICENSE`。
 
 ---
 

@@ -490,7 +490,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
   <div class="panel active" id="panel-rebind">
     <div class="card">
       <h2><span class="ico">➕</span>提交换绑任务</h2>
-      <div class="desc">toSub2 协议登录旧账号(支持邮箱OTP) → 触发给新邮箱发码 → 接码 → 完成换绑(2FA 密钥不变)</div>
+      <div class="desc">纯 Python 协议登录旧账号(支持邮箱OTP) → 触发给新邮箱发码 → 接码 → 完成换绑(2FA 密钥不变)</div>
       <div class="form-grid">
         <div class="field">
           <label>旧邮箱(要换绑的 ChatGPT 账号)</label>
@@ -627,7 +627,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
   <div class="panel" id="panel-cockpit">
     <div class="card">
       <h2><span class="ico">🚀</span>Cockpit 授权导出</h2>
-      <div class="desc">复用 toSub2 完成 Codex OAuth 授权，导出 Cockpit Tools 可直接导入的 JSON（含 id_token / access_token / refresh_token）</div>
+      <div class="desc">纯 Python Codex OAuth（PKCE）授权，导出 Cockpit Tools 可直接导入的 JSON（含 id_token / access_token / refresh_token）</div>
       <div class="form-grid">
         <div class="field">
           <label>邮箱</label>
@@ -774,7 +774,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
   <div class="panel" id="panel-doctor">
     <div class="card">
       <h2><span class="ico">🩺</span>运行环境自检</h2>
-      <div class="desc">一键检查 Python / Node 依赖、协议脚本、配置文件、代理出口连通性与代理池状态；检测到问题时给出修复建议</div>
+      <div class="desc">一键检查 Python / curl_cffi 依赖、纯 Python 协议模块、配置文件、代理出口连通性与代理池状态；检测到问题时给出修复建议</div>
       <div class="doctor-summary" id="doctorSummary"><span class="badge running">检测中…</span> 正在检查运行环境，请稍候</div>
       <div class="doctor-list" id="doctorList"></div>
       <div class="actions">
@@ -792,7 +792,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
         <div class="empty">加载中...</div>
       </div>
       <div class="fmt-hint" style="margin-top:14px;">
-        迁移到新电脑时：修改项目根目录的 <b>config.json</b>，把 <b>to_sub2_dir</b>、<b>rotate_dir</b>、<b>rebind_script</b> 改成新电脑的实际路径即可。<b>proxy</b> 默认 <b>auto</b>：自动依次读取环境变量、系统代理或本机常见代理端口；也可填 <b>socks5h://127.0.0.1:7897</b> 等固定地址，或填 <b>direct</b> 强制直连。
+        迁移到新电脑时：修改项目根目录的 <b>config.json</b> 里的 <b>proxy</b>（默认 <b>auto</b>：自动依次读取环境变量、系统代理或本机常见代理端口；也可填 <b>socks5h://127.0.0.1:7897</b> 等固定地址，或填 <b>direct</b> 强制直连）。协议操作全部走自带的 <b>extras/pyops.py</b> + <b>extras/gpt2fa</b> 纯 Python 模块，<b>不需要安装 Node.js 或 npm 依赖</b>，无需再配置脚本路径。
       </div>
     </div>
 
@@ -1479,8 +1479,7 @@ async function refreshConfig() {
     const items = [
       ['代理 (proxy)', ((c.proxy || '') + (c.proxy_effective ? (String(c.proxy).toLowerCase() === 'auto' || !c.proxy ? ` → ${c.proxy_effective}（${c.proxy_source || ''}）` : '') : '') || '直连') + poolNote],
       ['随机间隔 / 熔断', `${c.delay_min_seconds ?? 0}~${c.delay_max_seconds ?? 0} 秒 / 连续 ${c.circuit_breaker_limit ?? 0} 次风控熔断${Number(c.circuit_breaker_limit ?? 0) === 0 ? '（关闭）' : ''}`],
-      ['toSub2 目录', c.to_sub2_dir || ''],
-      ['2FA 脚本目录', c.rotate_dir || ''],
+      ['协议引擎', '纯 Python（无需 Node.js / npm）'],
       ['最大并行', c.max_parallel || ''],
       ['端口', c.port || ''],
     ];
