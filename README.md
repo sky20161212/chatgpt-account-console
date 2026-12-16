@@ -130,7 +130,8 @@ chatgpt-account-console/
 ├── app.py                      # 网站后端（Python 标准库 + 自动代理检测 + 任务队列）
 ├── index.html                  # 单文件前端界面（六个页签）
 ├── mail_bridge.py              # 新邮箱取件 / 验证码提取
-├── requirements.txt            # Python 依赖（curl_cffi）
+├── requirements.txt            # Python 依赖（curl_cffi、cryptography）
+├── recovery_store.py           # 新 2FA 密钥的加密恢复记录
 ├── config.example.json         # 配置示例（复制为 config.json 使用）
 ├── accounts.example.txt        # 新邮箱凭证示例（复制为 accounts.txt）
 ├── rebind_tasks.example.txt    # 旧账号示例（复制为 rebind_tasks.txt）
@@ -160,13 +161,13 @@ chatgpt-account-console/
 | 组件 | 要求 | 说明 |
 |---|---|---|
 | **操作系统** | Windows / macOS / Linux | Windows 可选用双击 exe 启动器 |
-| **Python** | 3.10+ | `app.py` 本身只用标准库；协议登录需要 `curl_cffi` |
+| **Python** | 3.10+ | 协议登录需要 `curl_cffi`，跨平台加密恢复使用 `cryptography` |
 | **Node.js** | ❌ 不需要 | 全部协议操作已改为纯 Python，无需安装 Node / npm / node_modules |
 | **网络出口** | 可访问 `chatgpt.com` / `auth.openai.com` | 代理软件或 TUN 均可，`proxy: auto` 会自动识别 |
 | **新邮箱取件** | 支持 `mail.leadbee.cn/api`（可改） | 仅自动接码模式需要 |
 | **首次安装依赖** | 可访问 PyPI | 只需 `pip install -r requirements.txt`，装完后运行不再需要联网下载依赖 |
 
-> **绿色版（无需安装 Python）**：目录里放好 `runtime/python/`（嵌入式 Python 3.11 + `curl_cffi`）后，Windows 启动器会优先使用它，本机不装 Python 也能双击 `ChatGPT账号运维台.exe` 直接运行；`runtime/` 已在 `.gitignore` 中不入库，可从发行包获取或自行制作。整个程序只依赖 Windows 自带的 .NET Framework 4.8（启动器）与自带 Python，无 Electron、无 WebView2、无需管理员权限。
+> **绿色版（无需安装 Python）**：发行包自带 `runtime/python/`（嵌入式 Python 3.13.17 和依赖），Windows 启动器优先使用它；本机不装 Python 也能双击 `ChatGPT账号运维台.exe` 运行。`runtime/` 已在 `.gitignore` 中不入库。启动器使用 Windows 自带的 .NET Framework，无 Electron、无 WebView2、无需管理员权限。
 
 ---
 
@@ -305,7 +306,11 @@ http://user:pass@host:port
 
 ### B. 更换 2FA
 
-输入 `邮箱----密码----旧2FA密钥` 提交，成功后卡片显示「新 2FA」，可复制或导出 `邮箱----密码----新2FA`。旧密钥立即失效，请立刻保存新密钥。
+输入 `邮箱----密码----旧2FA密钥` 提交，成功后主动点击复制或导出 `邮箱----密码----新2FA`。新密钥不会随状态轮询发送到页面。
+
+从 v1.0.1 起，新密钥及激活阶段保存在 `work/2fa-recovery/` 的加密记录中，服务重启后自动恢复。Windows 使用当前用户的 DPAPI；macOS / Linux 使用本机私有密钥文件与 Fernet，目录权限限制为当前用户。恢复记录不保存账号密码，因此重启恢复后的导出密码列为空。Windows 恢复记录不能直接换到其他系统用户解密；非 Windows 备份须包含该目录中的隐藏密钥文件。
+
+激活结果不明确时显示「待确认」，可单条复制候选密钥，确认前不会再次自动更换，也不会混入成功结果批量导出。请先在账号安全设置中核实。恢复记录只做本机容错，仍应主动保存新密钥；确认备份后，可在停止服务时删除已不需要的恢复目录。
 
 ### C. Cockpit JSON 导出
 
@@ -313,7 +318,7 @@ http://user:pass@host:port
 
 ### D. 退出所有登录
 
-输入 `邮箱----密码----2FA密钥` 单条提交或批量提交；协议登录后调用 `logout_all` 撤销账号所有设备会话，并显示登出前活跃设备数。失败任务支持单条重试或全部失败重试。
+输入 `邮箱----密码----2FA密钥` 单条提交或批量提交；批量文件先显示账号预览，明确确认后才执行，撤销对应账号所有设备会话。失败任务支持单条重试或全部失败重试。
 
 ### E. 环境自检
 
@@ -423,10 +428,15 @@ http://user:pass@host:port
 
 ```bash
 # 1) 后端、取件与协议入口语法检查
-python -m py_compile app.py mail_bridge.py extras/pyops.py extras/gpt2fa/*.py
+python -m compileall -q app.py mail_bridge.py recovery_store.py extras scripts tests
 
-# 2) 离线单元测试（代理 / 熔断 / 环境自检 / 导出中心 / 协议入口 / 手动接码持久化与 TTL，共 45 项，不访问网络）
+# 2) 离线单元测试（含并发、加密恢复、HTTP 凭据接口与端口校验，不访问外部账号）
 python -m unittest discover -s tests -v
+
+# 3) 开发测试依赖；终端用户无需 Node.js
+npm install --no-save --package-lock=false playwright@1.58.2
+npx playwright install chromium
+node --test tests/frontend.test.cjs
 ```
 
 以上步骤已配置在 GitHub Actions（`.github/workflows/ci.yml`），每次 push / PR 自动运行。提交前请确认不包含任何真实邮箱、密码、Token、2FA 密钥、代理地址或本机绝对路径。

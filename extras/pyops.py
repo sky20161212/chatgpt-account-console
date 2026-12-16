@@ -150,6 +150,33 @@ def cmd_cockpit(args) -> int:
 # ---------------- rotate2fa ----------------
 def cmd_rotate2fa(args) -> int:
     from gpt2fa.rebind import rebind_account
+    import time
+    import uuid
+    if str(HERE.parent) not in sys.path:
+        sys.path.insert(0, str(HERE.parent))
+    from recovery_store import EncryptedStore
+
+    # Prove that recovery storage is writable before any remote state changes.
+    record_id = getattr(args, "recovery_id", "") or uuid.uuid4().hex[:12]
+    directory = getattr(args, "recovery_dir", "") or str(HERE.parent / "work" / "2fa-recovery")
+    record = {"email": args.email, "created": time.time(), "status": "prepared", "new_secret": ""}
+    try:
+        store = EncryptedStore(directory)
+        try:
+            previous = store.read(record_id)
+        except FileNotFoundError:
+            previous = None
+        if previous and previous.get("new_secret"):
+            return _fail("RECOVERY_EXISTS", "该任务已有新密钥记录，请核实结果，不要重复更换")
+        if previous:
+            record["created"] = previous.get("created", record["created"])
+        store.write(record_id, record)
+    except Exception:
+        return _fail("RECOVERY_UNAVAILABLE", "无法写入加密恢复记录，操作尚未开始")
+
+    def save_secret(secret, status):
+        record.update(new_secret=secret, status=status, updated=time.time())
+        store.write(record_id, record)
 
     try:
         outcome = rebind_account(
@@ -161,6 +188,8 @@ def cmd_rotate2fa(args) -> int:
             clear_chats=False,
             logout_all=False,
             log=_log,
+            on_enrolled=lambda secret: save_secret(secret, "pending_activation"),
+            on_activated=lambda secret: save_secret(secret, "success"),
         )
     except Exception as exc:
         code, msg = _map_error(exc, "ROTATE_FAILED")
@@ -174,18 +203,27 @@ def cmd_rotate2fa(args) -> int:
         if raw_msg and msg not in raw_msg:
             msg = f"{msg}（{raw_msg}）" if raw_msg != msg else msg
         extra = {"new_secret": secret} if secret else None
+        if secret:
+            try:
+                save_secret(secret, "pending_activation")
+            except Exception:
+                msg = "激活状态待确认且恢复记录保存失败，请立即保存本次候选密钥并核实账号状态"
         return _fail(code, msg, extra)
+
+    try:
+        save_secret(secret, "success")
+    except Exception:
+        return _fail("RECOVERY_SAVE_FAILED", "2FA 已更换，但恢复记录更新失败，请立即保存新密钥",
+                     {"new_secret": secret, "activated": True})
 
     if args.out:
         try:
-            Path(args.out).write_text(
-                json.dumps({"ok": True, "email": args.email, "new_secret": secret}, ensure_ascii=False),
-                encoding="utf-8",
-            )
+            # Keep the legacy flag without writing a second plaintext secret.
+            Path(args.out).write_text(json.dumps({"ok": True, "recovery_id": record_id}), encoding="utf-8")
         except Exception as exc:
             return _fail("OUTPUT_FAILED", f"写入结果文件失败: {exc}")
 
-    _log(f"2FA 更换成功，新密钥: {secret}")
+    _log("2FA 更换成功")
     _emit({"ok": True, "email": args.email, "new_secret": secret})
     return 0
 
@@ -366,6 +404,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--proxy", default="")
     p.add_argument("--timeout", default="40")
     p.add_argument("--out", default="")
+    p.add_argument("--recovery-dir", default="")
+    p.add_argument("--recovery-id", default="")
     p.set_defaults(func=cmd_rotate2fa)
 
     p = sub.add_parser("rebind-begin")

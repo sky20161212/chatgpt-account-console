@@ -1,0 +1,219 @@
+// Run with Node's test runner and an installed Playwright or PLAYWRIGHT_MODULE.
+// CHROMIUM_PATH optionally selects an installed Chromium, Chrome, or Edge.
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
+
+const html = readFileSync(join(__dirname, '..', 'index.html'), 'utf8');
+const origin = 'https://console-test.invalid';
+let browser;
+before(async () => {
+  browser = await chromium.launch({
+    executablePath: process.env.CHROMIUM_PATH,
+    args: ['--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND'],
+  });
+});
+after(async () => browser?.close());
+
+async function open(t, handlers = {}) {
+  const context = await browser.newContext({ offline: true, serviceWorkers: 'block' });
+  const requests = [];
+  const errors = [];
+  t.after(async () => {
+    await context.close();
+    assert.deepEqual(errors, []);
+  });
+  await context.route('**/*', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    assert.equal(new URL(request.url()).origin, origin);
+    if (path === '/') return route.fulfill({ contentType: 'text/html;charset=utf-8', body: html });
+    const body = request.postDataJSON();
+    requests.push({ path, method: request.method(), body });
+    const result = await handlers[path]?.(body);
+    await route.fulfill({ status: result?.status ?? 200, json: result?.data ?? { tasks: [] } });
+  });
+  const page = await context.newPage();
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto(origin);
+  return { page, requests };
+}
+function upload(page, id, text) {
+  return page.locator('#' + id).setInputFiles({
+    name: 'synthetic.txt', mimeType: 'text/plain', buffer: Buffer.from(text),
+  });
+}
+function until(page, selector, value) {
+  return page.waitForFunction(([selector, value]) => document.querySelector(selector)?.textContent.includes(value), [selector, value]);
+}
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+test('TXT preview shows original line numbers and sends explicit reception modes', async t => {
+  const { page, requests } = await open(t, {
+    '/api/submit_batch': ({ tasks }) => ({ data: { count: tasks.length } }),
+  });
+  const manual = 'old@example.test----demo----ABCD----new@example.test';
+  const auto = 'two@example.test----demo----ABCD----next@example.test----client----refresh';
+  await upload(page, 'fileInput', '\n# comment\n' + manual + '\nbad\n' + auto);
+  await until(page, '#batchRows', '第 3 行 · old@example.test → new@example.test（手动填码）');
+  await until(page, '#batchRows', '第 4 行 · 应填');
+  await until(page, '#batchRows', '第 5 行 · two@example.test → next@example.test（自动接码）');
+  assert.equal(requests.filter(r => r.method === 'POST').length, 0);
+  await page.locator('#batchConfirm').click();
+  await until(page, '#feedback', '已导入 2 个任务');
+  const tasks = requests.find(r => r.path === '/api/submit_batch').body.tasks;
+  assert.deepEqual(tasks.map(task => task.mail_mode), ['manual', 'auto']);
+  await upload(page, 'fileInput', manual);
+  await page.locator('#batchConfirm').click();
+  await until(page, '#feedback', '已导入 1 个任务');
+  assert.equal(await page.locator('input[name="mail_mode"]:checked').inputValue(), 'manual');
+  assert.equal(await page.locator('#clientField').isVisible(), false);
+  await upload(page, 'fileInput', auto);
+  await page.locator('#batchConfirm').click();
+  await until(page, '#feedback', '已导入 1 个任务');
+  assert.equal(await page.locator('input[name="mail_mode"]:checked').inputValue(), 'auto');
+  assert.equal(await page.locator('#clientField').isVisible(), true);
+});
+
+test('paired files are matched by physical line number and stop on a shifted row', async t => {
+  const { page, requests } = await open(t, {
+    '/api/submit_paired': ({ old_lines }) => ({ data: { count: old_lines.length } }),
+  });
+  const old = '\nfirst@example.test----demo----ABCD\nsecond@example.test----demo----ABCD';
+  const first = 'one@example.test----demo----client----refresh';
+  const second = 'two@example.test----demo----client----refresh';
+  await upload(page, 'oldFile', old);
+  await upload(page, 'newFile', first + '\n' + second);
+  await page.locator('#pairedBtn').click();
+  await until(page, '#batchRows', '第 1 行 · 旧账号文件缺少同一行的记录');
+  await until(page, '#batchRows', '第 3 行 · 新邮箱文件缺少同一行的记录');
+  assert.equal(await page.locator('#batchConfirm').isVisible(), false);
+  assert.equal(requests.filter(r => r.method === 'POST').length, 0);
+  await page.getByRole('button', { name: '返回', exact: true }).click();
+  await upload(page, 'newFile', '\n' + first + '\n' + second);
+  await page.locator('#pairedBtn').click();
+  await until(page, '#batchRows', '第 2 行 · first@example.test → one@example.test');
+  await until(page, '#batchRows', '第 3 行 · second@example.test → two@example.test');
+  await page.locator('#batchConfirm').click();
+  await until(page, '#pairedFeedback', '已配对导入 2 个任务');
+  assert.deepEqual(requests.find(r => r.path === '/api/submit_paired').body.new_lines, [first, second]);
+});
+
+test('batch logout requires confirmation, rejects duplicate submits, and retains a failed draft', async t => {
+  const rejected = deferred();
+  const { page, requests } = await open(t, {
+    '/api/logout/submit_batch': () => rejected.promise,
+  });
+  const draft = '# comment\n\nmock@example.test----demo----ABCD\ninvalid';
+  await page.locator('.tab[data-tab="logout"]').click();
+  await page.locator('#lTextarea').fill(draft);
+  await page.locator('#lPasteBtn').click();
+  await until(page, '#batchRows', '第 3 行 · mock@example.test');
+  await until(page, '#batchRows', '第 4 行 · 应填');
+  await page.getByRole('button', { name: '返回', exact: true }).click();
+  assert.equal(requests.filter(r => r.method === 'POST').length, 0);
+  await page.locator('#lPasteBtn').click();
+  await page.locator('#batchConfirm').click();
+  await until(page, '#lPasteFeedback', '批量提交中');
+  assert.equal(await page.locator('#lPasteBtn').isDisabled(), true);
+  await page.locator('#lPasteBtn').dispatchEvent('click');
+  rejected.resolve({ data: { count: 0 } });
+  await until(page, '#lPasteFeedback', '预期 1 条');
+  assert.equal(await page.locator('#lTextarea').inputValue(), draft);
+  assert.equal(requests.filter(r => r.path === '/api/logout/submit_batch').length, 1);
+});
+
+test('polling keeps the live code input and serializes verify and resend', async t => {
+  const verify = deferred();
+  const awaiting = { id: 'code-task', status: 'awaiting_code', old_email: 'old@example.test', new_email: 'new@example.test' };
+  let count = 0;
+  const { page, requests } = await open(t, {
+    '/api/tasks': () => ({ data: { tasks: [{ ...awaiting, message: `第 ${++count} 次刷新` }] } }),
+    '/api/verify': () => verify.promise,
+    '/api/rebind/resend': () => ({ data: { ok: true } }),
+  });
+  const input = page.locator('#code_code-task');
+  await input.focus();
+  await until(page, '#taskList', '第 2 次刷新');
+  assert.equal(await input.evaluate(el => document.activeElement === el), true);
+  await input.fill('123456');
+  await input.evaluate(el => el.setSelectionRange(1, 4, 'backward'));
+  await until(page, '#taskList', '第 3 次刷新');
+  assert.deepEqual(await input.evaluate(el => [el.value, el.selectionStart, el.selectionEnd, el.selectionDirection]),
+    ['123456', 1, 4, 'backward']);
+  await input.press('Enter');
+  const resend = page.locator('#taskList button[data-action="resend"]');
+  assert.equal(await resend.isDisabled(), true);
+  await resend.dispatchEvent('click');
+  assert.equal(requests.some(r => r.path === '/api/rebind/resend'), false);
+  verify.resolve({ status: 400, data: { ok: false, message: '模拟验证码错误' } });
+  await until(page, '#taskList [role="status"]', '模拟验证码错误');
+  await resend.click();
+  await until(page, '#taskList [role="status"]', '验证码已重发');
+  assert.equal(await input.inputValue(), '');
+  assert.equal(requests.filter(r => r.path === '/api/verify').length, 1);
+});
+
+test('polling has one request per endpoint and skips hidden or inactive views', async t => {
+  const first = deferred();
+  const { page, requests } = await open(t, {
+    '/api/tasks': () => first.promise,
+  });
+  await page.waitForFunction(() => document.querySelector('#panel-rebind').classList.contains('active'));
+  await page.waitForTimeout(2100);
+  assert.equal(requests.filter(r => r.path === '/api/tasks').length, 1);
+  await page.locator('.tab[data-tab="rotate"]').click();
+  await until(page, '#rotateTaskList', '还没有任务');
+  first.resolve({ data: { tasks: [{ id: 'late', status: 'queued', old_email: 'late@example.test' }] } });
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('#taskList [data-id="late"]').count(), 0);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const requestCount = requests.length;
+  await page.waitForTimeout(2200);
+  assert.equal(requests.length, requestCount);
+});
+
+test('rebind and recovered 2FA credentials are fetched only after a copy click', async t => {
+  const pending = {
+    id: 'pending', email: 'pending@example.test', status: 'pending_activation',
+    has_secret: true, message: '加密恢复记录保存失败，请立即复制候选密钥。',
+  };
+  const rebound = { id: 'rebound', old_email: 'old@example.test', new_email: 'new@example.test', status: 'success', has_credentials: true };
+  const { page, requests } = await open(t, {
+    '/api/tasks': () => ({ data: { tasks: [rebound] } }),
+    '/api/rotate/tasks': () => ({ data: { tasks: [pending], recovery_warning: '部分 2FA 恢复记录无法读取，原文件已保留。' } }),
+    '/api/task/credentials': ({ kind }) => ({ data: kind === 'rebind'
+      ? { ...rebound, password: 'demo', totp_secret: 'REBOUND-SECRET' }
+      : { email: pending.email, password: '', new_secret: 'TEST-SECRET' } }),
+  });
+  await until(page, '#taskList', '换绑成功');
+  assert.equal(requests.some(r => r.path === '/api/task/credentials'), false);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copied = text; } } });
+  });
+  await page.locator('#taskList button[data-action="copy"]').click();
+  await until(page, '#feedback', '已复制到剪贴板');
+  assert.match(await page.evaluate(() => window.copied), /REBOUND-SECRET/);
+  await page.locator('.tab[data-tab="rotate"]').click();
+  await until(page, '#rotateTaskList', '此任务不可重试');
+  await until(page, '#rotateTaskList', '加密恢复记录保存失败');
+  await until(page, '#rotateRecoveryWarning', '部分 2FA 恢复记录无法读取');
+  assert.equal(requests.filter(r => r.path === '/api/task/credentials').length, 1);
+  assert.equal(await page.locator('#rotateTaskList').getByText('TEST-SECRET').count(), 0);
+  await page.locator('#rotateTaskList button[data-action="copy"]').click();
+  await until(page, '#rFeedback', '恢复记录未保存原密码');
+  assert.equal(await page.evaluate(() => window.copied), 'pending@example.test--------TEST-SECRET');
+  assert.deepEqual(requests.filter(r => r.path === '/api/task/credentials').map(r => r.body), [
+    { kind: 'rebind', task_id: 'rebound' },
+    { kind: 'rotate', task_id: 'pending' },
+  ]);
+});

@@ -82,7 +82,9 @@ def bundled_server_pids(root, python):
     return {int(pid) for pid in result.stdout.split()}
 
 
-def verify_launcher(root, python):
+def verify_launcher(root, python, port=8000):
+    global PORT
+    PORT = port
     with socket.socket() as reservation:
         reservation.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         try:
@@ -112,6 +114,11 @@ def verify_launcher(root, python):
         owners = bundled_server_pids(root, python)
         if len(owners) != 1:
             raise RuntimeError("Expected one server process from the extracted interpreter.")
+        repeat = subprocess.run([str(launcher), "--background"], cwd=root, timeout=15,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, creationflags=NO_WINDOW)
+        if repeat.returncode or bundled_server_pids(root, python) != owners:
+            raise RuntimeError("Repeated background startup did not reuse the existing server.")
         if str(python) not in contents or "账号运维网站已启动" not in contents:
             raise RuntimeError(f"Expected bundled interpreter and UTF-8 startup log.\n{contents[-2000:]}")
         if TITLE not in get_local("/"):
@@ -139,7 +146,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--tests-dir", type=Path, default=Path("tests"))
-    parser.add_argument("--expected-tests", type=int, default=45)
+    parser.add_argument("--expected-tests", type=int)
     args = parser.parse_args()
 
     if os.name != "nt":
@@ -171,14 +178,28 @@ def main():
         test_copy.mkdir()
         for source in args.tests_dir.resolve(strict=True).glob("test_*.py"):
             shutil.copyfile(source, test_copy / source.name)
+        # Count the same copied suite before running it; newly added regressions
+        # must all run without a fragile hard-coded historical test count.
+        count_probe = run(options + ["-c",
+            "import sys, unittest; print(unittest.TestLoader().discover(sys.argv[1]).countTestCases())",
+            str(test_copy)], root)
+        require_success(count_probe, "Test discovery")
+        expected_tests = args.expected_tests or int(count_probe.stdout.strip())
+        if expected_tests < 45:
+            raise RuntimeError("The copied regression suite unexpectedly lost tests.")
         print("Running offline tests with the embedded interpreter...", flush=True)
         tests = run(options + ["-m", "unittest", "discover", "-s", str(test_copy), "-v"], root)
         require_success(tests, "Offline unit tests")
         count = re.search(r"Ran\s+(\d+)\s+tests?", tests.stderr + tests.stdout)
-        if count is None or int(count[1]) != args.expected_tests:
-            raise RuntimeError(f"Expected {args.expected_tests} offline unit tests.\n{tests.stderr}")
+        if count is None or int(count[1]) != expected_tests:
+            raise RuntimeError(f"Expected {expected_tests} offline unit tests.\n{tests.stderr}")
         print("Checking EXE startup and local HTTP endpoints...", flush=True)
         verify_launcher(root, python)
+        with socket.socket() as available:
+            available.bind(("127.0.0.1", 0))
+            custom_port = available.getsockname()[1]
+        print("Checking EXE custom-port startup...", flush=True)
+        verify_launcher(root, python, custom_port)
         print(f"Verified {args.archive.name}, curl_cffi {probe.stdout.strip()}, "
               f"{count[1]} offline tests, and the bundled launcher.")
     return 0

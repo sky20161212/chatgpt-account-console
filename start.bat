@@ -17,7 +17,7 @@ set "CONSOLE_PYTHON=python"
 
 :run
 echo [i] 正在启动本地网站...
-echo [i] 启动后请用浏览器打开: http://127.0.0.1:8000
+echo [i] 启动后请用浏览器打开下方显示的本地网址。
 echo [i] 按 Ctrl+C 或关闭本窗口即可停止服务。
 echo.
 "%CONSOLE_PYTHON%" -X utf8 -u app.py --config config.json

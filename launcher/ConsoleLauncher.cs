@@ -3,17 +3,22 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Net;
+using System.Runtime.Serialization.Json;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
+using System.Xml;
+using System.Xml.Linq;
 
 internal static class ConsoleLauncher
 {
-    private const string Address = "http://127.0.0.1:8000/";
+    private const int DefaultPort = 8000;
     private const string Title = "ChatGPT 账号运维台";
-    private const string MutexName = @"Local\ChatGPTConsole-Launcher-8000";
     private static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
     private static readonly string Script = Path.Combine(Root, "app.py");
     private static readonly string Config = Path.Combine(Root, "config.json");
@@ -21,7 +26,54 @@ internal static class ConsoleLauncher
     private static readonly string LogFile = Path.Combine(WorkDir, "launcher.log");
 
     private static readonly object LogLock = new object();
+    private static int port;
     private static Process server;
+
+    private static string PortText
+    {
+        get { return port.ToString(CultureInfo.InvariantCulture); }
+    }
+
+    private static string Address
+    {
+        get { return "http://127.0.0.1:" + PortText + "/"; }
+    }
+
+    private static int ReadPort()
+    {
+        if (!File.Exists(Config)) return DefaultPort;
+
+        XElement config;
+        try
+        {
+            byte[] json = Encoding.UTF8.GetBytes(File.ReadAllText(Config, Encoding.UTF8));
+            using (var reader = JsonReaderWriterFactory.CreateJsonReader(json, XmlDictionaryReaderQuotas.Max))
+            {
+                if (reader.MoveToContent() != XmlNodeType.Element) return DefaultPort;
+                config = XElement.Load(reader, LoadOptions.PreserveWhitespace);
+            }
+        }
+        catch (XmlException) { return DefaultPort; }
+
+        if ((string)config.Attribute("type") != "object") return DefaultPort;
+
+        // JSON 阅读器将转义过的属性名映射为 item 元素，并保留数字的原始表示。
+        var setting = config.Elements().LastOrDefault(entry =>
+            entry.Name == "port" || (entry.Name == XName.Get("item", "item") && (string)entry.Attribute("item") == "port"));
+        if (setting == null) return DefaultPort;
+        string kind = (string)setting.Attribute("type");
+        string raw = setting.Value;
+        if (kind == "null" || (kind == "string" && raw == "")) return DefaultPort;
+
+        string number = kind == "string" ? raw.Trim() : raw;
+        string format = kind == "number" ? @"\A-?(0|[1-9][0-9]*)\z" : @"\A[+-]?[0-9]+\z";
+        int configured;
+        if ((kind != "number" && kind != "string") || !Regex.IsMatch(number, format) ||
+            !int.TryParse(number, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out configured) ||
+            configured < 1 || configured > 65535)
+            throw new InvalidDataException("config.json 的 port 必须是 1 到 65535 之间的整数。");
+        return configured;
+    }
 
     // 只复用返回本机运维台首页的服务，避免端口被其他程序占用时误开。
     private static bool Ready()
@@ -128,7 +180,8 @@ internal static class ConsoleLauncher
         var start = new ProcessStartInfo {
             FileName = python,
             WorkingDirectory = Root,
-            Arguments = "-X utf8 -u \"" + Script + "\"" + (File.Exists(Config) ? " --config \"" + Config + "\"" : ""),
+            Arguments = "-X utf8 -u \"" + Script + "\" --port " + PortText
+                + (File.Exists(Config) ? " --config \"" + Config + "\"" : ""),
             UseShellExecute = false,
             CreateNoWindow = true,
             WindowStyle = ProcessWindowStyle.Hidden,
@@ -161,7 +214,7 @@ internal static class ConsoleLauncher
 
         // 只清理本次启动且未就绪的子进程，不影响占用端口的其他程序。
         KillTree(process);
-        throw new InvalidOperationException("运维台服务启动失败，请检查 8000 端口是否被其他程序占用，或查看 work\\launcher.log。");
+        throw new InvalidOperationException("运维台服务启动失败，请检查 " + PortText + " 端口是否被其他程序占用，或查看 work\\launcher.log。");
     }
 
     private static void EnsureReady()
@@ -224,18 +277,24 @@ internal static class ConsoleLauncher
         bool background = Array.IndexOf(args, "--background") >= 0;
         try
         {
+            port = ReadPort();
             bool createdNew;
-            using (var mutex = new Mutex(true, MutexName, out createdNew))
+            using (var mutex = new Mutex(true, @"Local\ChatGPTConsole-Launcher-" + PortText, out createdNew))
             {
                 if (!createdNew)
                 {
-                    // 已有启动器在运行：等待服务就绪后只需打开浏览器。
+                    // 已有启动器在运行，等候相同端口就绪。
                     var wait = Stopwatch.StartNew();
-                    while (!Ready() && wait.ElapsedMilliseconds < 8000) Thread.Sleep(150);
-                    if (Ready()) OpenBrowser();
-                    else MessageBox.Show("运维台服务尚未就绪，请稍后重试，或查看 work\\launcher.log。",
-                        Title, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                    return Ready() ? 0 : 1;
+                    do
+                    {
+                        if (Ready())
+                        {
+                            if (!background) OpenBrowser();
+                            return 0;
+                        }
+                        Thread.Sleep(150);
+                    } while (wait.ElapsedMilliseconds < 8000);
+                    throw new InvalidOperationException("运维台服务 " + Address + " 尚未就绪，请稍后重试，或查看 work\\launcher.log。");
                 }
                 EnsureReady();
                 if (background) return 0;

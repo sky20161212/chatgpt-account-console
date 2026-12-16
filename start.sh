@@ -11,5 +11,5 @@ else
   exit 1
 fi
 
-echo "[i] 启动后请用浏览器打开: http://127.0.0.1:8000"
+echo "[i] 启动后请用浏览器打开下方显示的本地网址。"
 exec "$PY" -u app.py --config config.json

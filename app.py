@@ -70,18 +70,32 @@ def _expand_path(value, base=ROOT):
     return str(p.resolve())
 
 
+def validate_port(value):
+    if value is None or value == "":
+        return 8000
+    if isinstance(value, bool) or not isinstance(value, (int, str)):
+        raise ValueError("port 必须是 1 到 65535 之间的整数")
+    if isinstance(value, str) and not re.fullmatch(r"[+-]?[0-9]+", value.strip()):
+        raise ValueError("port 必须是 1 到 65535 之间的整数")
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise ValueError("port 必须是 1 到 65535 之间的整数")
+    return port
+
+
 def load_config(path):
     cfg = dict(DEFAULTS)
     p = Path(path)
     if p.exists():
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
+            data = json.loads(p.read_text(encoding="utf-8-sig"))
             cfg.update({k: v for k, v in data.items() if v not in (None, "")})
         except Exception as e:
             print(f"[warn] config.json 解析失败，使用默认配置: {e}")
 
     # 路径可移植：支持相对路径（相对项目根目录）、环境变量、~。
     cfg["_config_path"] = str(p.resolve())
+    cfg["port"] = validate_port(cfg.get("port"))
     return cfg
 
 
@@ -820,6 +834,8 @@ class RebindManager:
         # 按新邮箱粒度加锁：同一邮箱并发取件互斥，避免 refreshToken 竞态
         self._mail_locks = {}
         self._mail_locks_guard = threading.Lock()
+        self._pending_lock = threading.Lock()
+        self._pending_warning = ""
         self._restore_pending()
 
     def submit(self, payload):
@@ -867,7 +883,7 @@ class RebindManager:
     _PENDING_KEYS = (
         "id", "old_email", "new_email", "mail_mode", "status", "step", "message",
         "raw_code", "raw_message", "session_email", "at_masked", "created",
-        "started", "finished", "_state_path", "_proxy", "_seq",
+        "started", "finished", "_proxy", "_seq",
     )
 
     def _pending_path(self):
@@ -875,6 +891,10 @@ class RebindManager:
 
     def _save_pending(self):
         """把当前所有「待填码」任务落盘，不含密码 / TOTP / 新邮箱凭证。"""
+        with self._pending_lock:
+            self._write_pending_snapshot()
+
+    def _write_pending_snapshot(self):
         with self.lock:
             items = []
             for tid in self.order:
@@ -883,36 +903,59 @@ class RebindManager:
                     continue
                 items.append({k: t.get(k) for k in self._PENDING_KEYS})
             data = {"version": 1, "tasks": items}
+        path = self._pending_path()
+        tmp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
         try:
-            path = self._pending_path()
-            tmp = path.with_suffix(".json.tmp")
-            tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            with tmp.open("x", encoding="utf-8") as stream:
+                json.dump(data, stream, ensure_ascii=False)
             os.replace(tmp, path)
-        except Exception:
-            pass
+            with self.lock:
+                self._pending_warning = ""
+        except (OSError, ValueError, TypeError) as exc:
+            with self.lock:
+                self._pending_warning = "待填码任务状态保存失败，重启后可能无法恢复"
+            print(f"{self._pending_warning}：{exc}", file=sys.stderr)
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError as exc:
+                print(f"临时状态文件清理失败：{exc}", file=sys.stderr)
 
     def _restore_pending(self):
         """进程重启后恢复「待填码」任务；state 缺失或会话过期的直接丢弃。"""
+        for state in self.work_dir.glob("rebind_*.state.json"):
+            if not re.fullmatch(r"rebind_[0-9a-f]{12}\.state\.json", state.name):
+                continue
+            try:
+                if state.is_file() and not state.is_symlink() and time.time() - state.stat().st_mtime > self._ttl():
+                    state.unlink()
+            except OSError as exc:
+                print(f"过期会话文件清理失败：{exc}", file=sys.stderr)
         path = self._pending_path()
-        if not path.exists():
+        if not path.exists() or path.is_symlink():
             return
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
             return
-        for item in data.get("tasks") or []:
-            tid = str(item.get("id") or "")
-            if not tid or tid in self.tasks:
+        if not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
+            return
+        for item in data["tasks"]:
+            if not isinstance(item, dict):
                 continue
-            state_path = str(item.get("_state_path") or self._state_path(tid))
-            if not Path(state_path).exists():
+            tid = item.get("id")
+            if not isinstance(tid, str) or not re.fullmatch(r"[0-9a-f]{12}", tid) or tid in self.tasks:
+                continue
+            state = self._state_path(tid)
+            if state.is_symlink() or not state.is_file():
                 continue
             t = {k: "" for k in ("password", "totp_secret", "new_client_id", "new_refresh_token")}
             t.update({k: item.get(k) for k in self._PENDING_KEYS})
             t["status"] = "awaiting_code"
             t["step"] = "等待填写验证码"
             t["message"] = item.get("message") or "验证码已发送到新邮箱，请填入验证码（重启后已自动恢复）"
-            t["_state_path"] = state_path
+            t["id"] = tid
+            t["_state_path"] = str(state)
             if self._awaiting_age(t) > self._ttl():
                 self._delete_state(t)
                 continue
@@ -941,13 +984,31 @@ class RebindManager:
             return 0.0
 
     def _delete_state(self, task):
+        tid = task.get("id", "")
+        if not re.fullmatch(r"[0-9a-f]{12}", tid):
+            return
         try:
-            Path(task.get("_state_path") or "").unlink(missing_ok=True)
-        except Exception:
-            pass
+            self._state_path(tid).unlink(missing_ok=True)
+        except OSError as exc:
+            print(f"会话文件清理失败：{exc}", file=sys.stderr)
 
     def _expire_if_stale(self, task):
         """会话过期：标记失败、给中文提示并清理明文 state。返回是否刚刚过期。"""
+        lock = self._manual_lock(task)
+        if not lock.acquire(blocking=False):
+            return False
+        try:
+            return self._expire_locked(task)
+        finally:
+            lock.release()
+
+    def _manual_lock(self, task):
+        with self.lock:
+            if "_manual_lock" not in task:
+                task["_manual_lock"] = threading.Lock()
+            return task["_manual_lock"]
+
+    def _expire_locked(self, task):
         if task.get("status") != "awaiting_code":
             return False
         age = self._awaiting_age(task)
@@ -969,6 +1030,13 @@ class RebindManager:
 
     def _run(self, task_id):
         task = self.tasks[task_id]
+        try:
+            self._begin(task_id, task)
+        finally:
+            if task.get("status") in ("failed", "success"):
+                self._delete_state(task)
+
+    def _begin(self, task_id, task):
         if task.get("_missing"):
             with self.lock:
                 task["status"] = "failed"
@@ -1215,6 +1283,15 @@ class RebindManager:
         task = self.tasks.get(task_id)
         if not task:
             return
+        try:
+            self._poll_auto_code(task, state_path)
+        except Exception as exc:
+            with self.lock:
+                task.update(status="failed", step="自动取码异常", message=str(exc), finished=time.time())
+        finally:
+            self._delete_state(task)
+
+    def _poll_auto_code(self, task, state_path):
         wait_sec = int(CFG.get("mail_wait_seconds", 180) or 180)
         poll = max(1, int(CFG.get("mail_poll_seconds", 5) or 5))
         deadline = time.time() + wait_sec
@@ -1222,13 +1299,18 @@ class RebindManager:
         while time.time() < deadline:
             if task.get("status") == "failed":
                 return
+            if self.breaker.open:
+                with self.lock:
+                    task.update(status="failed", step="防风控熔断", message="熔断已开启，已停止取码",
+                                raw_code="CIRCUIT_OPEN", finished=time.time())
+                return
             try:
                 code, err = self._fetch_code_for_task(task, task.get("started") or time.time())
             except Exception as exc:
                 code, err = "", str(exc)
             if code:
                 with self.lock:
-                    task["step"] = f"已取到验证码 {code}，正在校验"
+                    task["step"] = "已取到验证码，正在校验"
                 ok, msg, raw_code, raw_msg = self._exec_verify(task, state_path, code)
                 if ok:
                     self.breaker.success()
@@ -1293,14 +1375,26 @@ class RebindManager:
 
     def verify(self, task_id, code):
         """手动模式：用户填码后调用 verify 完成换绑。"""
+        return self._manual_operation(task_id, self._verify_locked, code)
+
+    def _manual_operation(self, task_id, operation, *args):
         task = self.tasks.get(task_id)
         if not task:
             return False, "任务不存在"
+        lock = self._manual_lock(task)
+        if not lock.acquire(blocking=False):
+            return False, "该任务正在处理验证码，请稍后再试"
+        try:
+            return operation(task, *args)
+        finally:
+            lock.release()
+
+    def _verify_locked(self, task, code):
         if task.get("status") != "awaiting_code":
             return False, f"任务状态不是等待验证码（当前：{task.get('status')}）"
-        if self._expire_if_stale(task):
+        if self._expire_locked(task):
             return False, task["message"]
-        state_path = task.get("_state_path") or str(self._state_path(task_id))
+        state_path = str(self._state_path(task["id"]))
 
         with self.lock:
             task["step"] = "验证验证码"
@@ -1331,14 +1425,14 @@ class RebindManager:
 
     def resend(self, task_id):
         """手动模式：用 state 里的会话重新向新邮箱发码，无需重新登录。"""
-        task = self.tasks.get(task_id)
-        if not task:
-            return False, "任务不存在"
+        return self._manual_operation(task_id, self._resend_locked)
+
+    def _resend_locked(self, task):
         if task.get("status") != "awaiting_code":
             return False, f"任务状态不是等待验证码（当前：{task.get('status')}）"
-        if self._expire_if_stale(task):
+        if self._expire_locked(task):
             return False, task["message"]
-        state_path = task.get("_state_path") or str(self._state_path(task_id))
+        state_path = str(self._state_path(task["id"]))
         cmd = _pyops_cmd("rebind-resend", "--state", state_path, "--proxy", task_proxy(task))
         with self.lock:
             task["step"] = "重新发送验证码"
@@ -1384,7 +1478,7 @@ class RebindManager:
             self._save_pending()
             return False, str(exc)
 
-    def list_tasks(self):
+    def list_tasks(self, include_sensitive=False):
         # 轮询时顺带把过期的「待填码」任务收敛为失败，用户不必点确认就能看到提示
         for tid in list(self.order):
             t = self.tasks.get(tid)
@@ -1398,8 +1492,7 @@ class RebindManager:
                     "id": t["id"],
                     "old_email": t["old_email"],
                     "new_email": t["new_email"],
-                    "password": t["password"],
-                    "totp_secret": t["totp_secret"],
+                    "has_credentials": bool(t.get("password") and t.get("totp_secret")),
                     "mail_mode": t.get("mail_mode", "auto"),
                     "status": t["status"],
                     "step": t["step"],
@@ -1412,6 +1505,10 @@ class RebindManager:
                     "started": t["started"],
                     "finished": t["finished"],
                 })
+                if include_sensitive:
+                    out[-1].update(password=t.get("password", ""), totp_secret=t.get("totp_secret", ""))
+                if self._pending_warning and t.get("mail_mode") == "manual":
+                    out[-1]["message"] = f"{out[-1]['message']}｜{self._pending_warning}".strip("｜")
             return out
 
 
@@ -1423,6 +1520,41 @@ class RotateManager:
         self.lock = threading.Lock()
         self.executor = ThreadPoolExecutor(max_workers=max_workers)
         self.breaker = RiskBreaker()
+        self.recovery_dir = ROOT / "work" / "2fa-recovery"
+        self.recovery_warning = ""
+        self._restore_recovery()
+
+    def _store(self):
+        from recovery_store import EncryptedStore
+        return EncryptedStore(self.recovery_dir)
+
+    def _restore_recovery(self):
+        if not self.recovery_dir.exists():
+            return
+        try:
+            store = self._store()
+            for path in sorted(self.recovery_dir.glob("*.protected")):
+                try:
+                    data = store.read(path.stem)
+                    secret = str(data.get("new_secret") or "")
+                    if not secret:
+                        continue
+                    status = "success" if data.get("status") == "success" else "pending_activation"
+                    self.tasks[path.stem] = {
+                        "id": path.stem, "email": data.get("email", ""), "password": "",
+                        "totp_secret": "", "new_secret": secret, "status": status,
+                        "step": "2FA 更换成功（已恢复）" if status == "success" else "激活待确认（已恢复）",
+                        "message": "已从本机加密记录恢复新密钥；请及时导出并妥善保存。",
+                        "created": data.get("created", 0), "started": data.get("created", 0),
+                        "finished": data.get("updated"), "_seq": len(self.order),
+                    }
+                    self.order.append(path.stem)
+                except Exception:
+                    self.recovery_warning = "部分 2FA 恢复记录无法读取，原文件已保留。"
+        except Exception:
+            self.recovery_warning = "2FA 恢复目录无法读取，原文件已保留。"
+        if self.recovery_warning:
+            print(self.recovery_warning, file=sys.stderr)
 
     def submit(self, payload):
         maybe_reset_breaker(self)
@@ -1444,6 +1576,12 @@ class RotateManager:
         missing = [k for k in ("email", "password", "totp_secret") if not task[k]]
         task["_missing"] = missing
         with self.lock:
+            # A repeated click or another tab must not rotate the same account
+            # while its previous result is still running or uncertain.
+            for existing in self.tasks.values():
+                if (existing.get("email", "").casefold() == task["email"].casefold()
+                        and existing.get("status") in ("queued", "running", "pending_activation")):
+                    return existing["id"]
             task["_seq"] = len(self.order)
             task["_proxy"] = task_proxy_for(payload)
             self.tasks[task_id] = task
@@ -1477,29 +1615,28 @@ class RotateManager:
             task["started"] = time.time()
             task["step"] = "登录并更换 2FA"
 
-        result_path = ROOT / f"tmp_rotate_{task_id}.json"
-        max_attempts = 3
+        # Never automatically replay a state-changing rotation after uncertainty.
+        max_attempts = 1
         new_secret = ""
         reason = ""
+        pending_activation = False
 
         try:
+            store = self._store()
+            store.write(task_id, {"email": task["email"], "created": task["created"],
+                                  "status": "prepared", "new_secret": ""})
             for attempt in range(1, max_attempts + 1):
                 if attempt > 1:
                     with self.lock:
                         task["step"] = f"网络波动，重试中（第 {attempt}/{max_attempts} 次）"
                     time.sleep(3)
-                try:
-                    if result_path.exists():
-                        result_path.unlink()
-                except Exception:
-                    pass
-
                 cmd = _pyops_cmd(
                     "rotate2fa",
                     "--email", task["email"],
                     "--password", task["password"],
                     "--totp", task["totp_secret"],
-                    "--out", str(result_path),
+                    "--recovery-dir", str(self.recovery_dir),
+                    "--recovery-id", task_id,
                     "--proxy", task_proxy(task),
                 )
                 proc = subprocess.run(
@@ -1508,22 +1645,20 @@ class RotateManager:
                 )
                 combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
 
-                new_secret = ""
-                if result_path.exists():
-                    try:
-                        data = json.loads(result_path.read_text(encoding="utf-8-sig"))
-                        if isinstance(data, dict) and data.get("ok"):
-                            new_secret = str(data.get("new_secret") or "").strip()
-                    except Exception:
-                        new_secret = ""
+                # On a partial failure pyops can report an enrolled factor
+                # even when activation could not be confirmed.
+                try:
+                    result = json.loads((proc.stdout or "").strip().split("\n")[-1])
+                except ValueError:
+                    result = None
+                if isinstance(result, dict) and result.get("ok") is False and result.get("new_secret"):
+                    new_secret = str(result["new_secret"])
+                    pending_activation = not bool(result.get("activated"))
+                    break
 
-                if not new_secret:
-                    import re as _re
-                    m = _re.search(r"新\s*2FA[:：]\s*([A-Z2-7]{16,128})", combined)
-                    if m:
-                        new_secret = m.group(1)
+                new_secret = str(result.get("new_secret") or "") if isinstance(result, dict) and result.get("ok") else ""
 
-                if new_secret:
+                if new_secret and not pending_activation:
                     break
 
                 reason = self._extract_reason(combined)
@@ -1532,19 +1667,25 @@ class RotateManager:
                 break
 
             with self.lock:
-                if new_secret:
+                if new_secret and not pending_activation:
                     task["status"] = "success"
                     task["step"] = "2FA 更换成功"
                     task["new_secret"] = new_secret
-                    task["message"] = f"新 2FA: {new_secret}"
+                    task["message"] = "2FA 更换成功"
+                elif pending_activation:
+                    task["status"] = "pending_activation"
+                    task["step"] = "待核实"
+                    task["new_secret"] = new_secret
+                    task["message"] = "新密钥已保留，但激活状态待确认。请保存候选密钥并在账号安全设置中核实，不要重复更换。"
                 else:
                     task["status"] = "failed"
                     task["step"] = "2FA 更换失败"
-                    task["message"] = explain_rotate_failure(reason)
+                    explanation = explain_rotate_failure(reason)
+                    task["message"] = explanation if explanation != reason else "2FA 更换失败"
                 task["finished"] = time.time()
-            if new_secret:
+            if new_secret and not pending_activation:
                 self.breaker.success()
-            else:
+            elif not pending_activation:
                 apply_risk_result(self, task, reason)
         except subprocess.TimeoutExpired:
             with self.lock:
@@ -1552,18 +1693,36 @@ class RotateManager:
                 task["step"] = "超时"
                 task["message"] = "2FA 更换超时（超过 300 秒）"
                 task["finished"] = time.time()
-        except Exception as exc:
+        except Exception:
             with self.lock:
                 task["status"] = "failed"
                 task["step"] = "异常"
-                task["message"] = str(exc)
+                task["message"] = "本机任务执行异常，请在账号安全设置中核实激活状态。"
                 task["finished"] = time.time()
         finally:
+            # The child saves enrollment/activation checkpoints before returning.
+            # A timeout must not discard a checkpoint that already contains a key.
             try:
-                if result_path.exists():
-                    result_path.unlink()
+                store = self._store()
+                saved = store.read(task_id)
+                if new_secret:
+                    saved.update(new_secret=new_secret,
+                                 status="pending_activation" if pending_activation else "success",
+                                 updated=time.time())
+                    store.write(task_id, saved)
+                elif saved.get("new_secret"):
+                    with self.lock:
+                        task["new_secret"] = saved["new_secret"]
+                        task["status"] = "success" if saved.get("status") == "success" else "pending_activation"
+                        task["step"] = "2FA 更换成功" if task["status"] == "success" else "激活待确认"
+                        task["message"] = "已恢复本次新密钥，请保存并核实账号状态。"
+                        task["finished"] = time.time()
             except Exception:
-                pass
+                with self.lock:
+                    if new_secret or task.get("new_secret"):
+                        task["message"] += " 加密恢复记录保存失败，请立即复制本次密钥。"
+                    else:
+                        task["message"] = "本机加密恢复记录不可用；请检查目录权限和磁盘空间，操作未确认完成。"
 
     @staticmethod
     def _is_transient_proxy_error(reason):
@@ -1606,23 +1765,26 @@ class RotateManager:
                 return line.strip()
         return combined.strip()[-300:]
 
-    def list_tasks(self):
+    def list_tasks(self, include_sensitive=False):
         with self.lock:
             out = []
             for tid in self.order:
                 t = self.tasks[tid]
-                out.append({
+                row = {
                     "id": t["id"],
                     "email": t["email"],
-                    "password": t["password"],
                     "status": t["status"],
                     "step": t["step"],
                     "message": t["message"],
-                    "new_secret": t["new_secret"],
+                    "has_secret": bool(t["new_secret"]),
+                    "recovery_warning": self.recovery_warning,
                     "created": t["created"],
                     "started": t["started"],
                     "finished": t["finished"],
-                })
+                }
+                if include_sensitive:
+                    row.update(password=t["password"], new_secret=t["new_secret"])
+                out.append(row)
             return out
 
 
@@ -2594,6 +2756,8 @@ class AppHandler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(body)
 
@@ -2605,10 +2769,22 @@ class AppHandler(BaseHTTPRequestHandler):
         self.wfile.write(body_bytes)
 
     def _read_body(self):
+        if hasattr(self, "_body_cache"):
+            return self._body_cache
         length = int(self.headers.get("Content-Length", 0))
-        return self.rfile.read(length)
+        if not 0 <= length <= 4 * 1024 * 1024:
+            raise ValueError("请求体必须小于 4 MiB")
+        self._body_cache = self.rfile.read(length)
+        return self._body_cache
+
+    def _local_host(self):
+        return self.headers.get("Host", "") in {
+            f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
 
     def do_GET(self):
+        if not self._local_host():
+            self._json(403, {"error": "请求主机不是当前本机运维台"})
+            return
         parsed = urlparse(self.path)
         path = parsed.path
         if path in ("/", "/index.html"):
@@ -2644,11 +2820,12 @@ class AppHandler(BaseHTTPRequestHandler):
             self._json(200, {"text": "\n".join(lines) + ("\n" if lines else ""), "count": len(lines)})
             return
         if path == "/api/rotate/tasks":
-            self._json(200, {"tasks": self.rotate_manager.list_tasks(), "circuit_open": self.rotate_manager.breaker.open})
+            self._json(200, {"tasks": self.rotate_manager.list_tasks(), "circuit_open": self.rotate_manager.breaker.open,
+                             "recovery_warning": self.rotate_manager.recovery_warning})
             return
         if path == "/api/rotate/export":
             lines = []
-            for t in self.rotate_manager.list_tasks():
+            for t in self.rotate_manager.list_tasks(include_sensitive=True):
                 if t["status"] == "success":
                     lines.append(f"{t['email']}----{t['password']}----{t['new_secret']}")
             self._json(200, {"text": "\n".join(lines) + ("\n" if lines else ""), "count": len(lines)})
@@ -2693,6 +2870,46 @@ class AppHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
+        # Consume bounded bodies even for rejected requests so Windows does not
+        # reset the connection while the browser is still sending its body.
+        try:
+            self._read_body()
+        except (ValueError, OSError):
+            self._json(400, {"error": "请求体长度无效或读取失败"})
+            return
+
+        # Browser writes must originate from this local application.
+        authority = self.headers.get("Host", "")
+        allowed = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
+        origin = self.headers.get("Origin")
+        if authority not in allowed or (origin and origin != "http://" + authority):
+            self._json(403, {"error": "请求来源不是当前本机运维台"})
+            return
+        if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+            self._json(415, {"error": "请求必须使用 application/json"})
+            return
+
+        if path == "/api/task/credentials":
+            try:
+                payload = json.loads(self._read_body().decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError()
+                kind, task_id = payload.get("kind"), payload.get("task_id")
+            except (ValueError, UnicodeError):
+                self._json(400, {"error": "请求体格式错误"})
+                return
+            manager = self.manager if kind == "rebind" else self.rotate_manager if kind == "rotate" else None
+            if manager is None:
+                self._json(400, {"error": "任务类型无效"})
+                return
+            task = next((t for t in manager.list_tasks(include_sensitive=True) if t["id"] == task_id), None)
+            permitted = task and (task["status"] == "success" or (kind == "rotate" and task["status"] == "pending_activation"))
+            if not permitted:
+                self._json(404, {"error": "没有可读取的任务凭据"})
+                return
+            keys = ("id", "status", "old_email", "new_email", "password", "totp_secret") if kind == "rebind" else ("id", "status", "email", "password", "new_secret")
+            self._json(200, {key: task.get(key, "") for key in keys})
+            return
 
         # 运行时设置（代理 / 代理池 / 随机间隔 / 熔断阈值），持久化到 config.json
         if path == "/api/settings":
@@ -2753,8 +2970,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 data = build_export_bundle(
                     fmt,
                     self.cockpit_manager.token_accounts(),
-                    rotate_tasks=self.rotate_manager.list_tasks(),
-                    rebind_tasks=self.manager.list_tasks(),
+                    rotate_tasks=self.rotate_manager.list_tasks(include_sensitive=True),
+                    rebind_tasks=self.manager.list_tasks(include_sensitive=True),
                 )
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
@@ -2969,6 +3186,39 @@ class AppHandler(BaseHTTPRequestHandler):
         pass
 
 
+class RuntimeDirectoryLock:
+    """Hold one OS-level lock for a working directory until process shutdown."""
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.stream = None
+
+    def __enter__(self):
+        self.directory.mkdir(parents=True, exist_ok=True)
+        self.stream = (self.directory / ".instance.lock").open("a+b")
+        try:
+            self.stream.seek(0, os.SEEK_END)
+            if self.stream.tell() == 0:
+                self.stream.write(b"0")
+                self.stream.flush()
+            self.stream.seek(0)
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(self.stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self.stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except Exception as exc:
+            self.stream.close()
+            self.stream = None
+            raise RuntimeError("此目录的运维台已在运行；请先退出原服务再启动。") from exc
+        return self
+
+    def __exit__(self, *_):
+        if self.stream:
+            self.stream.close()
+            self.stream = None
+
+
 def main():
     ap = argparse.ArgumentParser(description="ChatGPT 账号运维本地网站")
     ap.add_argument("--config", type=str, default=str(ROOT / "config.json"))
@@ -2977,8 +3227,8 @@ def main():
 
     global CFG
     CFG = load_config(args.config)
-    if args.port:
-        CFG["port"] = args.port
+    if args.port is not None:
+        CFG["port"] = validate_port(args.port)
 
     # 取件 API 地址也走配置，便于迁移
     mail_base = str(CFG.get("mail_server") or "https://mail.leadbee.cn").rstrip("/")
@@ -2986,29 +3236,28 @@ def main():
 
     max_parallel = int(CFG.get("max_parallel", 5))
 
-    manager = RebindManager(max_parallel)
-    rotate_manager = RotateManager(max_parallel)
-    cockpit_manager = CockpitManager(max_parallel)
-    logout_manager = LogoutManager(max_parallel)
-    AppHandler.manager = manager
-    AppHandler.rotate_manager = rotate_manager
-    AppHandler.cockpit_manager = cockpit_manager
-    AppHandler.logout_manager = logout_manager
-
     port = int(CFG.get("port", 8000))
-    server = ThreadingHTTPServer(("127.0.0.1", port), AppHandler)
-    server.daemon_threads = True
-    print(f"[i] ChatGPT 账号运维网站已启动: http://127.0.0.1:{port}")
-    print(f"[i] 最大并行: {max_parallel}，超出自动排队")
-    print(f"[i] 代理: {proxy_label()}")
-    print(f"[i] 协议引擎: 纯 Python（无需 Node.js）")
-    print(f"[i] 协议入口: {PYOPS_SCRIPT} (存在: {PYOPS_SCRIPT.exists()})")
-    logout_script = ROOT / 'extras' / 'gpt2fa' / 'logout_all.py'
-    print(f"[i] 退出登录脚本: {logout_script} (存在: {logout_script.exists()})")
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\n[i] 已停止")
+    # Acquire the directory and bind the port before reading or cleaning state.
+    with RuntimeDirectoryLock(ROOT / "work"):
+        with ThreadingHTTPServer(("127.0.0.1", port), AppHandler) as server:
+            managers = []
+            try:
+                for cls in (RebindManager, RotateManager, CockpitManager, LogoutManager):
+                    managers.append(cls(max_parallel))
+                (AppHandler.manager, AppHandler.rotate_manager,
+                 AppHandler.cockpit_manager, AppHandler.logout_manager) = managers
+                server.daemon_threads = True
+                print(f"[i] ChatGPT 账号运维网站已启动: http://127.0.0.1:{port}")
+                print(f"[i] 最大并行: {max_parallel}，超出自动排队")
+                print(f"[i] 代理: {proxy_label()}")
+                print(f"[i] 协议引擎: 纯 Python（无需 Node.js）")
+                print(f"[i] 协议入口: {PYOPS_SCRIPT} (存在: {PYOPS_SCRIPT.exists()})")
+                server.serve_forever()
+            except KeyboardInterrupt:
+                print("\n[i] 已停止")
+            finally:
+                for manager in managers:
+                    manager.executor.shutdown(wait=True, cancel_futures=True)
 
 
 if __name__ == "__main__":

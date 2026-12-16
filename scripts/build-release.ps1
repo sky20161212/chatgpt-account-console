@@ -34,6 +34,7 @@ $appFiles = @(
     'app.py',
     'index.html',
     'mail_bridge.py',
+    'recovery_store.py',
     'requirements.txt',
     'config.example.json',
     'accounts.example.txt',

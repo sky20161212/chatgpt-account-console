@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -21,7 +22,7 @@ import app  # noqa: E402
 from gpt2fa import email_rebind  # noqa: E402
 
 
-def _task(m, tid="tid000000001"):
+def _task(m, tid="a00000000001"):
     p = m.work_dir / f"rebind_{tid}.state.json"
     p.write_text(json.dumps({"access_token": "AT-SECRET", "cookies": [], "new_email": "new@example.com"}),
                  encoding="utf-8")
@@ -43,6 +44,9 @@ class ManualCodeTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        root = patch.object(app, "ROOT", Path(self.tmp.name))
+        root.start()
+        self.addCleanup(root.stop)
         app.CFG = {
             "proxy": "direct", "delay_min_seconds": 0, "delay_max_seconds": 0,
             "circuit_breaker_limit": 2, "manual_code_ttl_seconds": 1800,
@@ -101,6 +105,117 @@ class ManualCodeTests(unittest.TestCase):
         self.assertEqual(m2.tasks[t["id"]]["password"], "")
         listed = {x["id"]: x for x in m2.list_tasks()}
         self.assertEqual(listed[t["id"]]["status"], "awaiting_code")
+        self.assertFalse(listed[t["id"]]["has_credentials"])
+
+    def test_default_list_hides_secrets(self):
+        task = _task(self.m)
+        row, = self.m.list_tasks()
+        self.assertTrue(row["has_credentials"])
+        self.assertFalse(any(key.startswith("_") for key in row))
+        for key in ("password", "totp_secret", "new_client_id", "new_refresh_token"):
+            self.assertNotIn(key, row)
+        self.assertEqual(self.m.list_tasks(include_sensitive=True)[0]["password"], task["password"])
+
+    def test_verify_excludes_resend_and_expiration(self):
+        task = _task(self.m)
+        barrier = threading.Barrier(2, timeout=4)
+        done = threading.Event()
+        def verify(*args):
+            barrier.wait()
+            if not done.wait(4):
+                raise TimeoutError()
+            return True, "", "", ""
+        results = []
+        with patch.object(self.m, "_exec_verify", side_effect=verify), patch.object(app.subprocess, "run") as run:
+            thread = threading.Thread(target=lambda: results.append(self.m.verify(task["id"], "000000")))
+            thread.start()
+            try:
+                barrier.wait()
+                old = time.time() - 7200
+                os.utime(task["_state_path"], (old, old))
+                self.assertIn("正在处理", self.m.resend(task["id"])[1])
+                self.assertFalse(self.m._expire_if_stale(task))
+                run.assert_not_called()
+            finally:
+                done.set()
+                thread.join(5)
+        self.assertTrue(results[0][0])
+        self.assertEqual(task["status"], "success")
+
+    def test_parallel_pending_snapshots_keep_all_waiting_tasks(self):
+        first = _task(self.m)
+        barrier = threading.Barrier(2, timeout=4)
+        release = threading.Event()
+        replace = os.replace
+        calls = []
+        def delayed_replace(src, dst):
+            calls.append(src)
+            if len(calls) == 1:
+                barrier.wait()
+                if not release.wait(4):
+                    raise TimeoutError()
+            replace(src, dst)
+        with patch.object(app.os, "replace", side_effect=delayed_replace):
+            old_write = threading.Thread(target=self.m._save_pending)
+            old_write.start()
+            try:
+                barrier.wait()
+                second = _task(self.m, "b00000000002")
+                new_write = threading.Thread(target=self.m._save_pending)
+                new_write.start()
+            finally:
+                release.set()
+                old_write.join(5)
+            new_write.join(5)
+        tasks = json.loads(self.m._pending_path().read_text(encoding="utf-8"))["tasks"]
+        self.assertEqual([item["id"] for item in tasks], [first["id"], second["id"]])
+
+    def test_snapshot_failure_visible(self):
+        _task(self.m)
+        with patch.object(app.os, "replace", side_effect=OSError("storage full")), patch("sys.stderr") as err:
+            self.m._save_pending()
+        self.assertIn("storage full", str(err.write.call_args_list))
+        self.assertIn("保存失败", self.m.list_tasks()[0]["message"])
+        self.assertFalse(list(self.m.work_dir.glob("*.tmp")))
+        self.m._save_pending()
+        self.assertNotIn("保存失败", self.m.list_tasks()[0]["message"])
+
+    def test_auto_timeout_and_breaker_remove_state(self):
+        for case in ("timeout", "breaker", "failed verification"):
+            with self.subTest(case=case):
+                task = _task(self.m)
+                task["status"] = "running"
+                self.m.breaker.open = case == "breaker"
+                app.CFG["mail_wait_seconds"] = -1 if case == "timeout" else 2
+                with patch.object(self.m, "_fetch_code_for_task", return_value=("000000", "")), \
+                     patch.object(self.m, "_exec_verify", return_value=(False, "invalid", "VERIFY_FAILED", "")):
+                    self.m._auto_verify(task["id"], task["_state_path"])
+                self.assertEqual(task["status"], "failed")
+                self.assertFalse(Path(task["_state_path"]).exists())
+
+    def test_restore_confines_paths_and_cleans_expired_orphans(self):
+        root = self.m.work_dir / "copy"
+        root.mkdir()
+        external = self.m.work_dir / "external.json"
+        external.write_text("preserve", encoding="utf-8")
+        self.m.work_dir = root
+        orphan = root / "rebind_abc000000001.state.json"
+        orphan.touch()
+        old = time.time() - 7200
+        os.utime(orphan, (old, old))
+        trusted = root / "rebind_abc000000003.state.json"
+        trusted.touch()
+        payload = {"tasks": [
+            {"id": "../external", "_state_path": str(external)},
+            {"id": "abc000000002", "_state_path": str(external)},
+            {"id": "abc000000003", "_state_path": str(external)},
+        ]}
+        self.m._pending_path().write_text(json.dumps(payload), encoding="utf-8")
+        self.m._restore_pending()
+        self.assertFalse(orphan.exists())
+        self.assertEqual(external.read_text(encoding="utf-8"), "preserve")
+        self.assertEqual(self.m.order, ["abc000000003"])
+        self.assertEqual(Path(self.m.tasks["abc000000003"]["_state_path"]), trusted)
 
     def test_pending_restore_drops_missing_state(self):
         t = _task(self.m)

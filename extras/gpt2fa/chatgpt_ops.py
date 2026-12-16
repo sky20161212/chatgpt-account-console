@@ -73,7 +73,7 @@ class RebindPendingActivation(OpsError):
 
     def __init__(self, secret: str, detail: str):
         super().__init__(
-            f"旧 2FA 已移除、新秘钥已生成但激活未确认（{detail}）。新秘钥: {secret}",
+            f"旧 2FA 已移除、新密钥已生成但激活未确认（{detail}）。请保存候选密钥并核实账号状态。",
             code="rebind_pending_activation",
         )
         self.secret = secret
@@ -331,9 +331,11 @@ class BackendClient:
                 from urllib.parse import parse_qs, urlparse
                 secret = str((parse_qs(urlparse(uri).query).get("secret") or [""])[0]).strip()
         session_id = str(d.get("session_id") or d.get("enrollment_id") or d.get("id") or nested.get("session_id") or "").strip()
+        if secret and not session_id:
+            raise RebindPendingActivation(secret, "已取得候选密钥但缺少激活会话，需人工核实")
         if not secret or not session_id:
             raise OpsError(
-                f"enroll 未返回完整秘钥/会话 (status={status}): {json.dumps(data, ensure_ascii=False)[:200]}",
+                f"enroll 未返回完整密钥/会话 (status={status})",
                 code="enroll_missing_secret",
                 status=status,
             )
@@ -419,24 +421,31 @@ def rebind_totp(
 
     try:
         enrolled = client.enroll_totp()
+    except RebindPendingActivation as exc:
+        if on_enrolled:
+            try:
+                on_enrolled(exc.secret)
+            except Exception:
+                pass  # The pending exception still carries the candidate.
+        raise
     except OpsError as exc:
         if old_ids:
             raise RebindFactorClearedError(old_ids, str(exc)) from exc
         raise
     secret, session_id = enrolled["secret"], enrolled["session_id"]
-    emit(f"新秘钥已生成 {secret[:6]}…{secret[-4:]}（session_id={session_id[:8]}…）")
+    emit("新密钥已生成，正在保存恢复记录")
     if on_enrolled:
         try:
             on_enrolled(secret)
-        except Exception:
-            pass
+        except Exception as exc:
+            raise RebindPendingActivation(secret, "本机恢复记录保存失败，未继续激活") from exc
 
     verified = False
     attempts = 0
     for attempt in range(1, max(1, max_activation_attempts) + 1):
         attempts = attempt
         code, remaining = fresh_totp(secret)
-        emit(f"提交激活码 {code}（剩余 {remaining}s，第 {attempt} 次）")
+        emit(f"正在验证激活（第 {attempt} 次）")
         ok, data = client.activate_totp(session_id, code)
         if ok:
             emit("新 2FA 激活成功")
@@ -446,26 +455,18 @@ def rebind_totp(
                 except Exception:
                     pass
             return RebindResult(old_factor_ids=old_ids, new_secret=secret, attempts=attempt)
-        emit(f"激活返回未成功（status/body: {json.dumps(data, ensure_ascii=False)[:160]}），核验 mfa_info")
+        emit("激活返回未成功，正在核验 mfa_info")
         # The write may have landed despite a transport hiccup; verify.
         try:
             info = client.mfa_info()
             current = [f for f in (info.get("factors") or {}).get("totp") or [] if f.get("id")]
             fresh_ids = [f["id"] for f in current if f["id"] not in old_ids]
             if info.get("mfa_enabled") and fresh_ids:
-                emit(f"mfa_info 核验通过，新因子 {fresh_ids[0][:8]}… 已存在")
-                verified = True
-                if on_activated:
-                    try:
-                        on_activated(secret)
-                    except Exception:
-                        pass
-                return RebindResult(
-                    old_factor_ids=old_ids,
-                    new_secret=secret,
-                    verified_via_mfa_info=True,
-                    attempts=attempt,
-                )
+                # Seeing another enabled factor does not prove this candidate
+                # was activated (another client may have changed the account).
+                raise RebindPendingActivation(secret, "检测到新因子，但无法确认属于本次候选密钥")
+        except RebindPendingActivation:
+            raise
         except OpsError as exc:
             emit(f"mfa_info 核验失败: {exc}")
         time.sleep(1.0)

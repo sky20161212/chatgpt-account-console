@@ -88,6 +88,12 @@ body {
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field.full { grid-column: 1 / -1; }
 .field label { font-size: 12px; color: var(--muted); font-weight: 500; }
+.batch-dialog { width:min(620px,calc(100% - 32px)); max-height:calc(100% - 32px); border:1px solid #ced5e5; border-radius:12px; padding:22px; background:#fff; color:var(--text); }
+.batch-dialog::backdrop { background:#14213e70; }
+.batch-dialog h2 { margin-top:0; }
+.batch-dialog ul { padding-left:1.6rem; overflow-wrap:anywhere; }
+.batch-dialog .actions { margin-bottom:0; }
+.batch-dialog button[hidden], .actions button[hidden] { display:none; }
 .field input, .field textarea {
   background: #0d0f16; border: 1px solid var(--border); border-radius: 9px;
   padding: 10px 12px; color: var(--text); font-size: 14px;
@@ -527,6 +533,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
       <div class="actions">
         <button class="btn" id="submitBtn">提交任务</button>
         <button class="btn ghost" id="importBtn">导入 txt(一行一号)</button>
+        <button class="btn ghost" id="filePreviewBtn" hidden>重新预览文件</button>
         <input type="file" id="fileInput" accept=".txt" style="display:none;">
       </div>
       <p class="feedback" id="feedback"></p>
@@ -556,7 +563,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
         </div>
       </div>
       <div class="actions">
-        <button class="btn violet" id="pairedBtn">配对导入</button>
+        <button class="btn violet" id="pairedBtn">预览配对</button>
       </div>
       <p class="feedback" id="pairedFeedback"></p>
     </div>
@@ -593,6 +600,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
       <div class="actions">
         <button class="btn" id="rSubmitBtn">提交任务</button>
         <button class="btn ghost" id="rImportBtn">导入 txt(一行一号)</button>
+        <button class="btn ghost" id="rFilePreviewBtn" hidden>重新预览文件</button>
         <input type="file" id="rFileInput" accept=".txt" style="display:none;">
       </div>
       <p class="feedback" id="rFeedback"></p>
@@ -616,8 +624,9 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
     <div class="card">
       <h2><span class="ico">📋</span>2FA 更换任务</h2>
       <div class="stats" id="rotateStats"></div>
+      <p class="feedback error" id="rotateRecoveryWarning" role="status"></p>
       <div class="actions" style="margin: 0 0 14px 0;">
-        <button class="btn ghost" id="rExportBtn">导出成功结果(邮箱----密码----新2FA)</button>
+        <button class="btn ghost" id="rExportBtn">导出成功新密钥</button>
       </div>
       <div class="task-list" id="rotateTaskList"></div>
     </div>
@@ -645,6 +654,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
       <div class="actions">
         <button class="btn" id="cSubmitBtn">提交导出任务</button>
         <button class="btn ghost" id="cImportBtn">导入 txt(一行一号)</button>
+        <button class="btn ghost" id="cFilePreviewBtn" hidden>重新预览文件</button>
         <input type="file" id="cFileInput" accept=".txt" style="display:none;">
       </div>
       <p class="feedback" id="cFeedback"></p>
@@ -739,6 +749,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
       <div class="actions">
         <button class="btn" id="lSubmitBtn">提交退出任务</button>
         <button class="btn ghost" id="lImportBtn">导入 txt(一行一号)</button>
+        <button class="btn ghost" id="lFilePreviewBtn" hidden>重新预览文件</button>
         <input type="file" id="lFileInput" accept=".txt" style="display:none;">
       </div>
       <p class="feedback" id="lFeedback"></p>
@@ -755,7 +766,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
         <textarea id="lTextarea" placeholder="a@x.com----Pw1!----JBSWY3DPEHPK3PXP&#10;b@x.com----Pw2!----ABCDEFGH234567"></textarea>
       </div>
       <div class="actions">
-        <button class="btn violet" id="lPasteBtn">批量提交</button>
+        <button class="btn violet" id="lPasteBtn">预览批量退出</button>
       </div>
       <p class="feedback" id="lPasteFeedback"></p>
     </div>
@@ -835,20 +846,34 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
   </div>
 </div>
 
+<dialog class="batch-dialog" id="batchDialog" aria-labelledby="batchTitle">
+  <form method="dialog">
+    <h2 id="batchTitle">确认批量操作</h2>
+    <p id="batchSummary"></p>
+    <ul id="batchRows"></ul>
+    <div class="actions">
+      <button class="btn ghost" value="cancel" autofocus>返回</button>
+      <button class="btn" value="confirm" id="batchConfirm">确认提交</button>
+    </div>
+  </form>
+</dialog>
+
 <script>
 const $ = (id) => document.getElementById(id);
 let timer = null;
+let activePage = document.querySelector('.tab.active').dataset.tab;
+let viewRevision = 0;
 
 /* ---------- 页签切换 ---------- */
 document.querySelectorAll('.tab').forEach(tab => {
   tab.addEventListener('click', () => {
+    if (activePage === tab.dataset.tab) return;
     document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
     document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
     tab.classList.add('active');
     $('panel-' + tab.dataset.tab).classList.add('active');
-    if (tab.dataset.tab === 'doctor') refreshDoctor();
-    if (tab.dataset.tab === 'cockpit') refreshExportSources();
-    if (tab.dataset.tab === 'config') refreshConfig();
+    activePage = tab.dataset.tab;
+    scheduleActivePage();
   });
 });
 
@@ -856,24 +881,112 @@ document.querySelectorAll('.tab').forEach(tab => {
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
-const BADGE = { queued: '排队中', running: '运行中', success: '成功', failed: '失败', awaiting_code: '待填码' };
+const BADGE = { queued: '排队中', running: '运行中', success: '成功', failed: '失败', awaiting_code: '待填码', pending_activation: '待确认' };
 function badge(status) {
-  return `<span class="badge ${status}">${BADGE[status] || status}</span>`;
+  return `<span class="badge ${esc(status === 'pending_activation' ? 'awaiting_code' : status)}">${esc(BADGE[status] || status)}</span>`;
 }
 function renderStats(el, tasks) {
-  const c = { total: tasks.length, running: 0, queued: 0, success: 0, failed: 0, awaiting_code: 0 };
+  const c = { total: tasks.length, running: 0, queued: 0, success: 0, failed: 0, awaiting_code: 0, pending_activation: 0 };
   tasks.forEach(t => { if (c[t.status] !== undefined) c[t.status]++; });
   el.innerHTML = `
     <div class="stat total"><div class="num">${c.total}</div><div class="lbl">总计</div></div>
     <div class="stat running"><div class="num">${c.running}</div><div class="lbl">运行中</div></div>
     <div class="stat queued"><div class="num">${c.queued}</div><div class="lbl">排队</div></div>
     <div class="stat awaiting_code"><div class="num">${c.awaiting_code}</div><div class="lbl">待填码</div></div>
+    ${el.id === 'rotateStats' ? `<div class="stat awaiting_code"><div class="num">${c.pending_activation}</div><div class="lbl">待确认</div></div>` : ''}
     <div class="stat success"><div class="num">${c.success}</div><div class="lbl">成功</div></div>
     <div class="stat failed"><div class="num">${c.failed}</div><div class="lbl">失败</div></div>`;
 }
-async function readLines(file) {
-  const text = await file.text();
-  return text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
+function sourceLines(text) {
+  return text.split(/\r\n|\r|\n/).map(line => line.trim());
+}
+function ignoredLine(line = '') {
+  return !line || line.startsWith('#');
+}
+function isEmail(text) {
+  return /^[^\s@]+@[^\s@]+$/.test(text || '');
+}
+function feedback(id, message, state = '') {
+  const el = $(id);
+  el.textContent = message;
+  el.className = state ? `feedback ${state}` : 'feedback';
+}
+async function postJSON(path, payload) {
+  let response;
+  try {
+    response = await fetch(path, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch (error) {
+    throw new Error('请求失败，无法连接本地服务', { cause: error });
+  }
+  const data = await response.json().catch(() => ({}));
+  return { response, data };
+}
+async function submitBatch(path, payload, expected) {
+  const { response, data } = await postJSON(path, payload);
+  if (!response.ok) throw new Error(data.error || data.message || `提交失败（HTTP ${response.status}）`);
+  if (!Number.isInteger(data.count) || data.count < 1 || (expected !== undefined && data.count !== expected)) {
+    const count = Number.isInteger(data.count) ? `服务返回 ${data.count} 条，预期 ${expected ?? '至少 1'} 条。` : '服务没有返回有效的任务数量。';
+    throw new Error(count + ' 请检查任务列表后再提交。');
+  }
+  return data.count;
+}
+let batchBusy = false;
+async function withBatch(feedbackId, operation) {
+  if (batchBusy) return;
+  batchBusy = true;
+  const controls = ['importBtn', 'fileInput', 'filePreviewBtn', 'pairedBtn', 'oldFile', 'newFile',
+    'rImportBtn', 'rFileInput', 'rFilePreviewBtn', 'rPasteBtn', 'rTextarea',
+    'cImportBtn', 'cFileInput', 'cFilePreviewBtn', 'cPasteBtn', 'cTextarea', 'cRetryBtn',
+    'lImportBtn', 'lFileInput', 'lFilePreviewBtn', 'lPasteBtn', 'lTextarea', 'lRetryBtn'].map($);
+  const pairedModes = [...document.querySelectorAll('input[name="paired_mail_mode"]')];
+  const locked = [...controls, ...pairedModes].filter(el => !el.disabled);
+  locked.forEach(el => { el.disabled = true; });
+  feedback(feedbackId, '');
+  try {
+    await operation();
+  } catch (error) {
+    feedback(feedbackId, error.message || '批量操作失败', 'error');
+  } finally {
+    locked.forEach(el => { el.disabled = false; });
+    batchBusy = false;
+  }
+}
+function previewBatch({ title, summary, rows, confirmLabel = '确认提交', canSubmit = true }) {
+  const dialog = $('batchDialog');
+  $('batchTitle').textContent = title;
+  $('batchSummary').textContent = summary;
+  const items = document.createDocumentFragment();
+  for (const text of rows) {
+    const li = document.createElement('li');
+    li.textContent = text;
+    items.append(li);
+  }
+  $('batchRows').replaceChildren(items);
+  const confirm = $('batchConfirm');
+  confirm.textContent = confirmLabel;
+  confirm.disabled = !canSubmit;
+  confirm.hidden = !canSubmit;
+  dialog.returnValue = 'cancel';
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => resolve(canSubmit && dialog.returnValue === 'confirm'), { once: true });
+    dialog.showModal();
+  });
+}
+function registerFileImport(importId, fileId, retryId, submit) {
+  const input = $(fileId), retry = $(retryId);
+  $(importId).addEventListener('click', () => input.click());
+  async function preview() {
+    const file = input.files[0];
+    if (!file) return;
+    retry.hidden = false;
+    await submit(file);
+    retry.hidden = !input.files.length;
+  }
+  input.addEventListener('change', preview);
+  retry.addEventListener('click', preview);
 }
 async function download(text, name) {
   const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
@@ -896,97 +1009,128 @@ function downloadBase64(b64, mime, name) {
 }
 
 /* ============ 邮箱换绑 ============ */
+const codeActions = new Set();
+function setCodeBusy(input, busy) {
+  input?.closest('.code-input-row').querySelectorAll('button').forEach(btn => { btn.disabled = busy; });
+}
 function renderRebind(tasks) {
   const list = $('taskList');
   renderStats($('rebindStats'), tasks);
-  // 轮询每 2s 会整体重绘任务列表，先保存手动填码输入框的草稿/焦点，重绘后恢复，
-  // 否则用户查收邮件、输入 6 位验证码期间内容会被清空。
-  const drafts = {};
-  list.querySelectorAll('input[id^="code_"]').forEach(el => {
-    if (el.value) drafts[el.id] = { value: el.value, focused: document.activeElement === el, caret: el.selectionStart };
-  });
   if (!tasks.length) { list.innerHTML = '<div class="empty">还没有任务</div>'; return; }
-  list.innerHTML = tasks.map(t => {
+  list.querySelector('.empty')?.remove();
+  const priorRows = new Map([...list.children].map(row => [row.dataset.id, row]));
+  const focused = document.activeElement;
+  const selection = focused?.matches('.code-input-row input') && list.contains(focused)
+    ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
+  let position = list.firstElementChild;
+  for (const t of tasks) {
+    const row = priorRows.get(t.id) || document.createElement('div');
+    priorRows.delete(t.id);
+    row.className = 'task';
+    row.dataset.id = t.id;
+    const status = t.status;
     let detail = '', cls = '';
-    if (t.status === 'running' || t.status === 'queued') {
+    if (status === 'running' || status === 'queued') {
       detail = t.step || '处理中...';
-    } else if (t.status === 'awaiting_code') {
+    } else if (status === 'awaiting_code') {
       detail = t.message || '验证码已发到新邮箱，请填入验证码';
-      if (t.raw_code) detail += ` <span style="color:#4a5164;">(原错误码:${esc(t.raw_code)})</span>`;
       cls = 'await';
-    } else if (t.status === 'success') {
-      detail = `换绑成功: ${esc(t.new_email)}`;
+    } else if (status === 'success') {
+      detail = `换绑成功：${t.new_email}`;
       cls = 'ok';
     } else {
       detail = t.message || '失败';
-      if (t.raw_code) detail += ` <span style="color:#4a5164;">(原错误码:${esc(t.raw_code)})</span>`;
       cls = 'err';
     }
-    let extra = '';
-    if (t.status === 'awaiting_code') {
-      extra = `
-        <div class="code-input-row">
-          <input type="text" maxlength="12" placeholder="验证码（4-12 位，可回车提交）" id="code_${t.id}" inputmode="text" onkeydown="if(event.key==='Enter')submitCode('${t.id}')">
-          <button class="copy-btn" onclick="submitCode('${t.id}')">确认</button>
-          <button class="copy-btn" onclick="resendCode('${t.id}')" title="用当前会话重新向新邮箱发码">重发</button>
-        </div>`;
-    } else if (t.status === 'success') {
-      extra = `<button class="copy-btn" onclick="copyBundle('${t.id}')">复制</button>`;
+    if (t.raw_code && (cls === 'await' || cls === 'err')) detail += `（原错误码：${t.raw_code}）`;
+    const hasCredentials = status === 'success' && t.has_credentials;
+    const variant = `${status}:${Boolean(hasCredentials)}`;
+    if (row.dataset.variant !== variant) {
+      let extra = '';
+      if (status === 'awaiting_code') {
+        extra = `
+          <div class="code-input-row">
+            <input type="text" maxlength="12" placeholder="验证码（4-12 位，可回车提交）" id="code_${esc(t.id)}" inputmode="text">
+            <button class="copy-btn" data-action="verify">确认</button>
+            <button class="copy-btn" data-action="resend" title="用当前会话重新向新邮箱发码">重发</button>
+          </div>
+          <p class="feedback" role="status"></p>`;
+      } else if (hasCredentials) {
+        extra = '<button class="copy-btn" data-action="copy">复制</button>';
+      }
+      row.innerHTML = `${badge(status)}<div class="info">
+        <div class="emails"><span></span> <span class="arrow">→</span> <span></span></div>
+        <div class="detail"></div>${extra}</div>`;
+      row.dataset.variant = variant;
     }
-    return `
-      <div class="task" data-id="${t.id}">
-        ${badge(t.status)}
-        <div class="info">
-          <div class="emails">${esc(t.old_email)} <span class="arrow">→</span> ${esc(t.new_email)}</div>
-          <div class="detail ${cls}">${detail}</div>
-          ${extra}
-        </div>
-      </div>`;
-  }).join('');
-  Object.keys(drafts).forEach(id => {
-    const el = $(id);
-    if (!el) return;
-    el.value = drafts[id].value;
-    if (drafts[id].focused) {
-      el.focus();
-      try { const p = drafts[id].caret ?? el.value.length; el.setSelectionRange(p, p); } catch (e) {}
-    }
-  });
+    const [oldEmail, , newEmail] = row.querySelector('.emails').children;
+    oldEmail.textContent = t.old_email ?? '';
+    newEmail.textContent = t.new_email ?? '';
+    const detailNode = row.querySelector('.detail');
+    detailNode.textContent = detail;
+    detailNode.className = `detail ${cls}`;
+    setCodeBusy(row.querySelector('input'), codeActions.has(t.id));
+    if (row !== position) list.insertBefore(row, position);
+    position = row.nextElementSibling;
+  }
+  for (const row of priorRows.values()) row.remove();
+  if (selection && focused.isConnected && document.activeElement !== focused) {
+    focused.focus({ preventScroll: true });
+    focused.setSelectionRange(...selection);
+  }
 }
 
-window.submitCode = async function(id) {
+async function codeAction(id, action) {
   const input = $('code_' + id);
-  const code = (input?.value || '').trim();
-  if (!/^[0-9A-Za-z]{4,12}$/.test(code)) { alert('请输入 4-12 位数字或字母验证码'); return; }
+  if (!input || codeActions.has(id)) return;
+  const verify = action === 'verify';
+  const code = input.value.trim();
+  const note = input.closest('.info').querySelector('[role="status"]');
+  if (verify && !/^[0-9A-Za-z]{4,12}$/.test(code)) {
+    note.textContent = '请输入 4-12 位数字或字母验证码';
+    note.className = 'feedback error';
+    return;
+  }
+  codeActions.add(id);
+  setCodeBusy(input, true);
+  note.textContent = verify ? '正在校验验证码…' : '正在重发验证码…';
+  note.className = 'feedback';
   try {
-    const r = await fetch('/api/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ task_id: id, code }) });
-    const data = await r.json();
-    if (r.ok) { refreshRebind(); }
-    else { alert(data.message || '验证码校验失败'); refreshRebind(); }
-  } catch (e) { alert('网络错误'); }
-};
-
-window.resendCode = async function(id) {
-  try {
-    const r = await fetch('/api/rebind/resend', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ task_id: id }) });
-    const data = await r.json();
-    if (r.ok) {
-      // 重发后旧码作废，清掉草稿避免误提交
-      const el = $('code_' + id); if (el) el.value = '';
+    const { response, data } = await postJSON(verify ? '/api/verify' : '/api/rebind/resend',
+      verify ? { task_id: id, code } : { task_id: id });
+    if (response.ok && data.ok === true) {
+      if (!verify) input.value = '';
+      note.textContent = verify ? '验证码已提交' : '验证码已重发，请查收新邮件';
+      note.className = 'feedback ok';
     } else {
-      alert(data.message || '重发验证码失败');
+      note.textContent = data.message || data.error || (verify ? '验证码校验失败' : '重发验证码失败');
+      note.className = 'feedback error';
     }
-    refreshRebind();
-  } catch (e) { alert('网络错误'); }
-};
-
-async function refreshRebind() {
-  try {
-    const r = await fetch('/api/tasks');
-    const data = await r.json();
-    renderRebind(data.tasks || []);
-  } catch (e) {}
+    await refreshRebind();
+  } catch (e) {
+    note.textContent = '请求失败，无法连接本地服务';
+    note.className = 'feedback error';
+  } finally {
+    codeActions.delete(id);
+    setCodeBusy($('code_' + id), false);
+  }
 }
+function refreshRebind() {
+  return refreshTaskPage('rebind', true);
+}
+$('taskList').addEventListener('click', event => {
+  const button = event.target.closest('button[data-action]');
+  if (!button) return;
+  const id = button.closest('.task').dataset.id;
+  if (button.dataset.action === 'copy') copyTaskCredentials('rebind', id, button);
+  else codeAction(id, button.dataset.action);
+});
+$('taskList').addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.isComposing && event.target.matches('.code-input-row input')) {
+    event.preventDefault();
+    codeAction(event.target.closest('.task').dataset.id, 'verify');
+  }
+});
 
 async function submitRebind() {
   const mailMode = document.querySelector('input[name="mail_mode"]:checked')?.value || 'auto';
@@ -1021,36 +1165,82 @@ async function submitRebind() {
   finally { btn.disabled = false; }
 }
 
-window.copyBundle = async function(id) {
+const credentialCopies = new Set();
+async function copyTaskCredentials(kind, id, button) {
+  const key = `${kind}:${id}`;
+  if (credentialCopies.has(key)) return;
+  credentialCopies.add(key);
+  const feedbackId = kind === 'rebind' ? 'feedback' : 'rFeedback';
+  button.disabled = true;
   try {
-    const r = await fetch('/api/tasks');
-    const data = await r.json();
-    const t = (data.tasks || []).find(x => x.id === id);
-    if (!t) return;
-    const text = `邮箱：${t.new_email}\n密码：${t.password || ''}\n2FA 密钥：${t.totp_secret || ''}\n旧邮箱：${t.old_email}`;
+    const { response, data } = await postJSON('/api/task/credentials', { kind, task_id: id });
+    if (!response.ok) throw new Error(data.error || '获取任务凭据失败');
+    const t = data.credentials || data;
+    const fields = kind === 'rebind' ? [t.old_email, t.new_email, t.password, t.totp_secret] : [t.email, t.new_secret];
+    if (fields.some(value => typeof value !== 'string' || !value)) throw new Error('服务没有返回完整的任务凭据');
+    const text = kind === 'rebind'
+      ? `邮箱：${t.new_email}\n密码：${t.password}\n2FA 密钥：${t.totp_secret}\n旧邮箱：${t.old_email}`
+      : `${t.email}----${t.password || ''}----${t.new_secret}`;
     await navigator.clipboard.writeText(text);
-  } catch (e) {}
-};
+    feedback(feedbackId, kind === 'rotate' && !t.password
+      ? '已复制到剪贴板，恢复记录未保存原密码，密码列为空。' : '已复制到剪贴板', 'ok');
+  } catch (e) {
+    feedback(feedbackId, e.message || '复制失败', 'error');
+  } finally {
+    credentialCopies.delete(key);
+    button.disabled = false;
+  }
+}
 
 $('submitBtn').addEventListener('click', submitRebind);
 
-$('pairedBtn').addEventListener('click', async () => {
+$('pairedBtn').addEventListener('click', () => withBatch('pairedFeedback', async () => {
   const oldFile = $('oldFile').files[0], newFile = $('newFile').files[0];
-  const fb = $('pairedFeedback');
-  if (!oldFile || !newFile) { fb.textContent = '请同时选择两个文件'; fb.classList.add('error'); return; }
-  const oldLines = await readLines(oldFile), newLines = await readLines(newFile);
-  if (oldLines.length !== newLines.length) {
-    fb.textContent = `两个文件行数不一致:旧账号 ${oldLines.length} 行,新邮箱 ${newLines.length} 行`; fb.classList.add('error'); return;
-  }
+  if (!oldFile || !newFile) throw new Error('请同时选择两个文件');
   const mailMode = document.querySelector('input[name="paired_mail_mode"]:checked')?.value || 'auto';
-  fb.textContent = '配对提交中...'; fb.classList.remove('error');
-  try {
-    const r = await fetch('/api/submit_paired', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ old_lines: oldLines, new_lines: newLines, mail_mode: mailMode }) });
-    const data = await r.json();
-    if (r.ok) { fb.textContent = `已配对导入 ${data.count} 个任务（${mailMode === 'auto' ? '自动接码' : '手动填码'}）`; fb.classList.add('ok'); $('oldFile').value = ''; $('newFile').value = ''; refreshRebind(); }
-    else { fb.textContent = data.error || '配对导入失败'; fb.classList.add('error'); }
-  } catch (e) { fb.textContent = '网络错误'; fb.classList.add('error'); }
-});
+  const [oldSource, newSource] = (await Promise.all([oldFile.text(), newFile.text()])).map(sourceLines);
+  const oldLines = [], newLines = [], rows = [];
+  let errors = 0;
+  for (let i = 0; i < Math.max(oldSource.length, newSource.length); i++) {
+    const oldLine = oldSource[i], newLine = newSource[i];
+    if (ignoredLine(oldLine) && ignoredLine(newLine)) continue;
+    const label = `第 ${i + 1} 行`;
+    if (ignoredLine(oldLine) || ignoredLine(newLine)) {
+      rows.push(`${label} · ${ignoredLine(oldLine) ? '旧账号文件' : '新邮箱文件'}缺少同一行的记录`);
+      errors++;
+      continue;
+    }
+    const old = parseAccountLine(oldLine, i + 1);
+    const parts = newLine.split('----').map(p => p.trim());
+    const [newEmail, , clientId, refreshToken] = parts;
+    const fields = parts.length;
+    const newError = !isEmail(newEmail) || (mailMode === 'auto'
+      ? fields !== 4 || !clientId || !refreshToken
+      : (fields !== 1 && fields !== 4));
+    if (old.err || newError) {
+      rows.push(`${label} · ${old.err ? '旧账号字段有误' : ''}${old.err && newError ? '；' : ''}${newError ? '新邮箱字段有误' : ''}`);
+      errors++;
+      continue;
+    }
+    oldLines.push(oldLine);
+    newLines.push(newLine);
+    rows.push(`${label} · ${old.email} → ${newEmail}`);
+  }
+  const modeLabel = mailMode === 'auto' ? '自动接码' : '手动填码';
+  if (!oldLines.length && !errors) throw new Error('两个文件没有可配对的账号');
+  const confirmed = await previewBatch({
+    title: '预览邮箱配对',
+    summary: `${modeLabel} · ${oldLines.length} 对${errors ? `，${errors} 行有误，请修正文件后再预览。` : '，请核对旧邮箱和新邮箱。'}`,
+    rows, canSubmit: errors === 0,
+  });
+  if (!confirmed) return;
+  feedback('pairedFeedback', '配对提交中…');
+  const count = await submitBatch('/api/submit_paired', { old_lines: oldLines, new_lines: newLines, mail_mode: mailMode }, oldLines.length);
+  feedback('pairedFeedback', `已配对导入 ${count} 个任务（${modeLabel}）`, 'ok');
+  $('oldFile').value = '';
+  $('newFile').value = '';
+  refreshRebind();
+}));
 
 $('exportBtn').addEventListener('click', async () => {
   try {
@@ -1062,83 +1252,141 @@ $('exportBtn').addEventListener('click', async () => {
   } catch (e) { const fb = $('feedback'); fb.textContent = '导出失败'; fb.classList.add('error'); }
 });
 
-$('importBtn').addEventListener('click', () => $('fileInput').click());
-$('fileInput').addEventListener('change', async (e) => {
-  const file = e.target.files[0]; if (!file) return;
-  const lines = await readLines(file);
-  const tasks = [], errors = [];
-  lines.forEach((line, i) => {
+registerFileImport('importBtn', 'fileInput', 'filePreviewBtn', file => withBatch('feedback', async () => {
+  const lines = sourceLines(await file.text());
+  const tasks = [], rows = [];
+  let errors = 0;
+  lines.forEach((line, index) => {
+    if (ignoredLine(line)) return;
     const parts = line.split('----').map(p => p.trim());
-    if (parts.length === 6) {
-      const [old_email, password, totp, new_email, client_id, refresh_token] = parts;
-      tasks.push({ old_email, password, totp_secret: totp, new_email, new_client_id: client_id, new_refresh_token: refresh_token });
-    } else if (parts.length === 4) {
-      const [old_email, password, totp, new_email] = parts;
-      tasks.push({ old_email, password, totp_secret: totp, new_email, new_client_id: '', new_refresh_token: '' });
-    } else errors.push(`第 ${i + 1} 行字段数不对(${parts.length} 段)`);
+    const [old_email, password, totp_secret, new_email, new_client_id = '', new_refresh_token = ''] = parts;
+    const label = `第 ${index + 1} 行`;
+    if (![4, 6].includes(parts.length) || parts.some(p => !p) || !isEmail(old_email) || !isEmail(new_email)) {
+      rows.push(`${label} · 应填 4 或 6 个非空字段，并填写有效旧邮箱和新邮箱`);
+      errors++;
+      return;
+    }
+    const mail_mode = parts.length === 4 ? 'manual' : 'auto';
+    tasks.push({ old_email, password, totp_secret, new_email, new_client_id, new_refresh_token, mail_mode });
+    rows.push(`${label} · ${old_email} → ${new_email}（${mail_mode === 'manual' ? '手动填码' : '自动接码'}）`);
   });
-  const fb = $('feedback');
-  if (!tasks.length) { fb.textContent = '没有解析到有效任务: ' + (errors[0] || '文件为空'); fb.classList.add('error'); return; }
-  try {
-    const r = await fetch('/api/submit_batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tasks }) });
-    const data = await r.json();
-    fb.textContent = `已导入 ${data.count} 个任务${errors.length ? '（' + errors.length + ' 行有误已跳过）' : ''}`; fb.classList.add('ok'); refreshRebind();
-  } catch (err) { fb.textContent = '批量提交失败'; fb.classList.add('error'); }
-  e.target.value = '';
-});
+  if (!tasks.length && !errors) throw new Error('文件没有账号记录');
+  const confirmed = await previewBatch({
+    title: '预览邮箱换绑导入', summary: `有效任务 ${tasks.length} 条${errors ? `，跳过 ${errors} 行有误记录。` : '。'}`,
+    rows, canSubmit: tasks.length > 0,
+  });
+  if (!confirmed) return;
+  feedback('feedback', '批量提交中…');
+  const count = await submitBatch('/api/submit_batch', { tasks }, tasks.length);
+  const mode = tasks[0].mail_mode;
+  if (tasks.every(t => t.mail_mode === mode)) {
+    document.querySelector(`input[name="mail_mode"][value="${mode}"]`).checked = true;
+    toggleMailMode();
+  }
+  feedback('feedback', `已导入 ${count} 个任务${errors ? `，跳过 ${errors} 行有误记录` : ''}`, 'ok');
+  $('fileInput').value = '';
+  refreshRebind();
+}));
 
 /* ============ 2FA 更换 ============ */
-function renderRotate(tasks) {
+function renderRotate(tasks, data) {
   const list = $('rotateTaskList');
   renderStats($('rotateStats'), tasks);
+  $('rotateRecoveryWarning').textContent = data.recovery_warning || tasks.find(t => t.recovery_warning)?.recovery_warning || '';
   if (!tasks.length) { list.innerHTML = '<div class="empty">还没有任务</div>'; return; }
   list.innerHTML = tasks.map(t => {
     let detail = '', cls = '';
     if (t.status === 'running' || t.status === 'queued') {
       detail = t.step || '处理中...';
     } else if (t.status === 'success') {
-      detail = `新 2FA: ${esc(t.new_secret || '')}`;
+      detail = t.message || '2FA 已更换';
       cls = 'ok';
+    } else if (t.status === 'pending_activation') {
+      detail = (t.message || '候选密钥已保留，激活结果待确认。') + ' 此任务不可重试。';
+      cls = 'await';
     } else {
       detail = t.message || '失败';
       cls = 'err';
     }
-    const copyBtn = t.status === 'success'
-      ? `<button class="copy-btn" onclick="copyRotate('${t.id}')">复制新2FA</button>` : '';
+    const copyBtn = t.has_secret && ['success', 'pending_activation'].includes(t.status)
+      ? `<button class="copy-btn" data-action="copy">${t.status === 'pending_activation' ? '复制候选密钥' : '复制新 2FA'}</button>` : '';
     return `
-      <div class="task" data-id="${t.id}">
+      <div class="task" data-id="${esc(t.id)}">
         ${badge(t.status)}
         <div class="info">
           <div class="emails">${esc(t.email)}</div>
-          <div class="detail ${cls} mono">${detail}</div>
+          <div class="detail ${cls}">${esc(detail)}</div>
         </div>
         ${copyBtn}
       </div>`;
   }).join('');
 }
 
-async function refreshRotate() {
-  try {
-    const r = await fetch('/api/rotate/tasks');
-    const data = await r.json();
-    renderRotate(data.tasks || []);
-  } catch (e) {}
+function refreshRotate() {
+  return refreshTaskPage('rotate', true);
 }
 
-window.copyRotate = async function(id) {
-  try {
-    const r = await fetch('/api/rotate/tasks');
-    const data = await r.json();
-    const t = (data.tasks || []).find(x => x.id === id);
-    if (!t) return;
-    await navigator.clipboard.writeText(`${t.email}----${t.password}----${t.new_secret}`);
-  } catch (e) {}
-};
+$('rotateTaskList').addEventListener('click', event => {
+  const button = event.target.closest('button[data-action="copy"]');
+  if (button) copyTaskCredentials('rotate', button.closest('.task').dataset.id, button);
+});
 
-function parseRotateLine(line, i) {
+function parseAccountLine(line, number) {
   const parts = line.split('----').map(p => p.trim());
-  if (parts.length !== 3) return { err: `第 ${i + 1} 行字段数不对(${parts.length} 段,应为 3 段)` };
+  if (parts.length !== 3 || parts.some(p => !p) || !isEmail(parts[0])) {
+    return { err: `第 ${number} 行 · 应填有效邮箱、密码和 2FA 密钥三个非空字段` };
+  }
   return { email: parts[0], password: parts[1], totp_secret: parts[2] };
+}
+
+const accountBatchForms = {
+  rotate: { prefix: 'r', title: '2FA 更换', refresh: refreshRotate },
+  cockpit: { prefix: 'c', title: 'Cockpit 授权导出', refresh: refreshCockpit },
+  logout: { prefix: 'l', title: '退出所有登录', refresh: refreshLogout },
+};
+function reviewAccountBatch(kind, file) {
+  const { prefix, title, refresh } = accountBatchForms[kind];
+  const feedbackId = prefix + (file ? 'Feedback' : 'PasteFeedback');
+  return withBatch(feedbackId, async () => {
+    const input = $(prefix + (file ? 'FileInput' : 'Textarea'));
+    const rawText = file ? await file.text() : input.value;
+    const rawLines = rawText.split(/\r\n|\r|\n/);
+    const tasks = [], rows = [], submittedIndexes = new Set();
+    let errors = 0;
+    sourceLines(rawText).forEach((line, index) => {
+      if (ignoredLine(line)) return;
+      const task = parseAccountLine(line, index + 1);
+      if (task.err) {
+        rows.push(task.err);
+        errors++;
+      } else {
+        tasks.push(task);
+        submittedIndexes.add(index);
+        rows.push(`第 ${index + 1} 行 · ${task.email}`);
+      }
+    });
+    if (!tasks.length && !errors) throw new Error(file ? '文件没有账号记录' : '请粘贴账号');
+    const logout = kind === 'logout';
+    const confirmed = await previewBatch({
+      title: `预览${title}`,
+      summary: `有效账号 ${tasks.length} 个${errors ? `，跳过 ${errors} 行有误记录` : ''}。${logout ? '确认后将撤销所列账号在所有设备上的登录会话。' : ''}`,
+      rows, confirmLabel: logout ? '确认退出所有设备' : '确认提交',
+      canSubmit: tasks.length > 0,
+    });
+    if (!confirmed) return;
+    feedback(feedbackId, '批量提交中…');
+    const count = await submitBatch(`/api/${kind}/submit_batch`, { tasks }, tasks.length);
+    feedback(feedbackId, `已${file ? '导入' : '提交'} ${count} 个任务${errors ? `，跳过 ${errors} 行有误记录` : ''}`, 'ok');
+    input.value = !file && errors
+      ? rawLines.map((line, index) => submittedIndexes.has(index) ? '' : line).join('\n')
+      : '';
+    refresh();
+  });
+}
+for (const [kind, { prefix }] of Object.entries(accountBatchForms)) {
+  $(prefix + 'PasteBtn').addEventListener('click', () => reviewAccountBatch(kind));
+  registerFileImport(prefix + 'ImportBtn', prefix + 'FileInput', prefix + 'FilePreviewBtn',
+    file => reviewAccountBatch(kind, file));
 }
 
 $('rSubmitBtn').addEventListener('click', async () => {
@@ -1159,49 +1407,10 @@ $('rSubmitBtn').addEventListener('click', async () => {
   finally { btn.disabled = false; }
 });
 
-$('rPasteBtn').addEventListener('click', async () => {
-  const text = $('rTextarea').value;
-  const fb = $('rPasteFeedback');
-  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
-  if (!lines.length) { fb.textContent = '请粘贴账号'; fb.classList.add('error'); return; }
-  const tasks = [], errors = [];
-  lines.forEach((line, i) => {
-    const r = parseRotateLine(line, i);
-    if (r.err) errors.push(r.err); else tasks.push(r);
-  });
-  if (!tasks.length) { fb.textContent = '没有有效账号: ' + (errors[0] || ''); fb.classList.add('error'); return; }
-  fb.textContent = '批量提交中...'; fb.classList.remove('error');
-  try {
-    const r = await fetch('/api/rotate/submit_batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tasks }) });
-    const data = await r.json();
-    fb.textContent = `已提交 ${data.count} 个任务${errors.length ? '（' + errors.length + ' 行有误已跳过）' : ''}`; fb.classList.add('ok');
-    $('rTextarea').value = ''; refreshRotate();
-  } catch (e) { fb.textContent = '批量提交失败'; fb.classList.add('error'); }
-});
-
-$('rImportBtn').addEventListener('click', () => $('rFileInput').click());
-$('rFileInput').addEventListener('change', async (e) => {
-  const file = e.target.files[0]; if (!file) return;
-  const lines = await readLines(file);
-  const tasks = [], errors = [];
-  lines.forEach((line, i) => {
-    const r = parseRotateLine(line, i);
-    if (r.err) errors.push(r.err); else tasks.push(r);
-  });
-  const fb = $('rFeedback');
-  if (!tasks.length) { fb.textContent = '没有有效账号: ' + (errors[0] || '文件为空'); fb.classList.add('error'); return; }
-  try {
-    const r = await fetch('/api/rotate/submit_batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tasks }) });
-    const data = await r.json();
-    fb.textContent = `已导入 ${data.count} 个任务${errors.length ? '（' + errors.length + ' 行有误已跳过）' : ''}`; fb.classList.add('ok'); refreshRotate();
-  } catch (err) { fb.textContent = '批量提交失败'; fb.classList.add('error'); }
-  e.target.value = '';
-});
-
 $('rExportBtn').addEventListener('click', async () => {
   try {
     const r = await fetch('/api/rotate/export'); const data = await r.json();
-    if (!data.text) { const fb = $('rFeedback'); fb.textContent = '还没有成功任务可导出'; fb.classList.add('error'); return; }
+    if (!r.ok || !data.text) { feedback('rFeedback', data.error || '还没有更换成功的新密钥可导出', 'error'); return; }
     let copied = false; try { await navigator.clipboard.writeText(data.text); copied = true; } catch (e) {}
     await download(data.text, `2FA更换成功-${new Date().toISOString().slice(0,10)}.txt`);
     const fb = $('rFeedback'); fb.textContent = `已导出 ${data.count} 条` + (copied ? '，已复制到剪贴板' : ''); fb.classList.add('ok');
@@ -1240,14 +1449,8 @@ function renderCockpit(tasks) {
   }).join('');
 }
 
-async function refreshCockpit() {
-  try {
-    const r = await fetch('/api/cockpit/tasks');
-    const data = await r.json();
-    renderCockpit(data.tasks || []);
-    const panel = document.getElementById('panel-cockpit');
-    if (panel && panel.classList.contains('active')) refreshExportSources();
-  } catch (e) {}
+function refreshCockpit() {
+  return Promise.all([refreshTaskPage('cockpit', true), refreshExportSources(true)]);
 }
 
 window.downloadCockpit = async function(id) {
@@ -1298,58 +1501,11 @@ $('cSubmitBtn').addEventListener('click', async () => {
   finally { btn.disabled = false; }
 });
 
-$('cPasteBtn').addEventListener('click', async () => {
-  const text = $('cTextarea').value;
-  const fb = $('cPasteFeedback');
-  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
-  if (!lines.length) { fb.textContent = '请粘贴账号'; fb.classList.add('error'); return; }
-  const tasks = [], errors = [];
-  lines.forEach((line, i) => {
-    const r = parseRotateLine(line, i);
-    if (r.err) errors.push(r.err); else tasks.push(r);
-  });
-  if (!tasks.length) { fb.textContent = '没有有效账号: ' + (errors[0] || ''); fb.classList.add('error'); return; }
-  fb.textContent = '批量提交中...'; fb.classList.remove('error');
-  try {
-    const r = await fetch('/api/cockpit/submit_batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tasks }) });
-    const data = await r.json();
-    fb.textContent = `已提交 ${data.count} 个任务${errors.length ? '（' + errors.length + ' 行有误已跳过）' : ''}`; fb.classList.add('ok');
-    $('cTextarea').value = ''; refreshCockpit();
-  } catch (e) { fb.textContent = '批量提交失败'; fb.classList.add('error'); }
-});
-
-$('cImportBtn').addEventListener('click', () => $('cFileInput').click());
-$('cFileInput').addEventListener('change', async (e) => {
-  const file = e.target.files[0]; if (!file) return;
-  const lines = await readLines(file);
-  const tasks = [], errors = [];
-  lines.forEach((line, i) => {
-    const r = parseRotateLine(line, i);
-    if (r.err) errors.push(r.err); else tasks.push(r);
-  });
-  const fb = $('cFeedback');
-  if (!tasks.length) { fb.textContent = '没有有效账号: ' + (errors[0] || '文件为空'); fb.classList.add('error'); return; }
-  try {
-    const r = await fetch('/api/cockpit/submit_batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tasks }) });
-    const data = await r.json();
-    fb.textContent = `已导入 ${data.count} 个任务${errors.length ? '（' + errors.length + ' 行有误已跳过）' : ''}`; fb.classList.add('ok'); refreshCockpit();
-  } catch (err) { fb.textContent = '批量提交失败'; fb.classList.add('error'); }
-  e.target.value = '';
-});
-
-$('cRetryBtn').addEventListener('click', async () => {
-  const fb = $('cFeedback');
-  try {
-    const r = await fetch('/api/cockpit/retry', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ all_failed: true })
-    });
-    const data = await r.json();
-    if (!r.ok) { fb.textContent = data.error || '没有可重试的失败任务'; fb.classList.add('error'); return; }
-    fb.textContent = `已重新提交 ${data.count} 个失败任务，正在重试提取`; fb.classList.add('ok');
-    refreshCockpit();
-  } catch (e) { fb.textContent = '重试请求失败'; fb.classList.add('error'); }
-});
+$('cRetryBtn').addEventListener('click', () => withBatch('cFeedback', async () => {
+  const count = await submitBatch('/api/cockpit/retry', { all_failed: true });
+  feedback('cFeedback', `已重新提交 ${count} 个失败任务，正在重试提取`, 'ok');
+  refreshCockpit();
+}));
 
 $('cExportBtn').addEventListener('click', async () => {
   try {
@@ -1390,12 +1546,8 @@ function renderLogout(tasks) {
   }).join('');
 }
 
-async function refreshLogout() {
-  try {
-    const r = await fetch('/api/logout/tasks');
-    const data = await r.json();
-    renderLogout(data.tasks || []);
-  } catch (e) {}
+function refreshLogout() {
+  return refreshTaskPage('logout', true);
 }
 
 window.retryLogout = async function(id) {
@@ -1428,58 +1580,18 @@ $('lSubmitBtn').addEventListener('click', async () => {
   finally { btn.disabled = false; }
 });
 
-$('lPasteBtn').addEventListener('click', async () => {
-  const text = $('lTextarea').value;
-  const fb = $('lPasteFeedback');
-  const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('#'));
-  if (!lines.length) { fb.textContent = '请粘贴账号'; fb.classList.add('error'); return; }
-  const tasks = [], errors = [];
-  lines.forEach((line, i) => {
-    const r = parseRotateLine(line, i);
-    if (r.err) errors.push(r.err); else tasks.push(r);
+$('lRetryBtn').addEventListener('click', () => withBatch('lFeedback', async () => {
+  const confirmed = await previewBatch({
+    title: '重试失败的退出任务',
+    summary: '将重新提交所有失败的退出任务，撤销这些账号在所有设备上的登录会话。',
+    rows: [],
+    confirmLabel: '确认重试',
   });
-  if (!tasks.length) { fb.textContent = '没有有效账号: ' + (errors[0] || ''); fb.classList.add('error'); return; }
-  fb.textContent = '批量提交中...'; fb.classList.remove('error');
-  try {
-    const r = await fetch('/api/logout/submit_batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tasks }) });
-    const data = await r.json();
-    fb.textContent = `已提交 ${data.count} 个任务${errors.length ? '（' + errors.length + ' 行有误已跳过）' : ''}`; fb.classList.add('ok');
-    $('lTextarea').value = ''; refreshLogout();
-  } catch (e) { fb.textContent = '批量提交失败'; fb.classList.add('error'); }
-});
-
-$('lImportBtn').addEventListener('click', () => $('lFileInput').click());
-$('lFileInput').addEventListener('change', async (e) => {
-  const file = e.target.files[0]; if (!file) return;
-  const lines = await readLines(file);
-  const tasks = [], errors = [];
-  lines.forEach((line, i) => {
-    const r = parseRotateLine(line, i);
-    if (r.err) errors.push(r.err); else tasks.push(r);
-  });
-  const fb = $('lFeedback');
-  if (!tasks.length) { fb.textContent = '没有有效账号: ' + (errors[0] || '文件为空'); fb.classList.add('error'); return; }
-  try {
-    const r = await fetch('/api/logout/submit_batch', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tasks }) });
-    const data = await r.json();
-    fb.textContent = `已导入 ${data.count} 个任务${errors.length ? '（' + errors.length + ' 行有误已跳过）' : ''}`; fb.classList.add('ok'); refreshLogout();
-  } catch (err) { fb.textContent = '批量提交失败'; fb.classList.add('error'); }
-  e.target.value = '';
-});
-
-$('lRetryBtn').addEventListener('click', async () => {
-  const fb = $('lFeedback');
-  try {
-    const r = await fetch('/api/logout/retry', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ all_failed: true })
-    });
-    const data = await r.json();
-    if (!r.ok) { fb.textContent = data.error || '没有可重试的失败任务'; fb.classList.add('error'); return; }
-    fb.textContent = `已重新提交 ${data.count} 个失败任务`; fb.classList.add('ok');
-    refreshLogout();
-  } catch (e) { fb.textContent = '重试请求失败'; fb.classList.add('error'); }
-});
+  if (!confirmed) return;
+  const count = await submitBatch('/api/logout/retry', { all_failed: true });
+  feedback('lFeedback', `已重新提交 ${count} 个失败任务`, 'ok');
+  refreshLogout();
+}));
 
 /* ---------- 接码模式切换 ---------- */
 function toggleMailMode() {
@@ -1506,10 +1618,8 @@ function fillConfigForm(c) {
   if (el) el.addEventListener('input', () => { cfgDirty = true; });
 });
 
-async function refreshConfig() {
-  try {
-    const r = await fetch('/api/config');
-    const c = await r.json();
+function refreshConfig(invalidate = true) {
+  return visibleRequest('config', '/api/config', c => {
     const poolNote = c.pool_count ? `（代理池 ${c.pool_count} 个）` : '';
     const items = [
       ['代理 (proxy)', ((c.proxy || '') + (c.proxy_effective ? (String(c.proxy).toLowerCase() === 'auto' || !c.proxy ? ` → ${c.proxy_effective}（${c.proxy_source || ''}）` : '') : '') || '直连') + poolNote],
@@ -1523,7 +1633,7 @@ async function refreshConfig() {
       `<div class="config-item"><div class="k">${esc(k)}</div><div class="v">${esc(v)}</div></div>`
     ).join('');
     fillConfigForm(c);
-  } catch (e) {}
+  }, invalidate);
 }
 
 $('cfgSaveBtn').addEventListener('click', async () => {
@@ -1587,11 +1697,14 @@ $('cfgCheckBtn').addEventListener('click', async () => {
 const DOC_STATUS = { ok: '正常', warn: '警告', error: '异常' };
 async function refreshDoctor() {
   const summary = $('doctorSummary'), list = $('doctorList');
+  const btn = $('doctorRefreshBtn');
+  if (btn.disabled) return;
   summary.innerHTML = '<span class="badge running">检测中…</span> 正在检查运行环境（含出口连通性），请稍候';
   list.innerHTML = '';
-  const btn = $('doctorRefreshBtn'); btn.disabled = true;
+  btn.disabled = true;
   try {
     const r = await fetch('/api/doctor');
+    if (!r.ok) throw new Error('环境检测失败');
     const d = await r.json();
     const cls = d.overall === 'ok' ? 'success' : (d.overall === 'warn' ? 'awaiting_code' : 'failed');
     const label = d.overall === 'ok' ? '环境正常' : (d.overall === 'warn' ? '有警告' : '存在异常');
@@ -1615,10 +1728,8 @@ $('doctorRefreshBtn').addEventListener('click', refreshDoctor);
 
 /* ---------- 导出中心 ---------- */
 let exportFormatsLoaded = false;
-async function refreshExportSources() {
-  try {
-    const r = await fetch('/api/export/center/sources');
-    const d = await r.json();
+function refreshExportSources(invalidate = false) {
+  return visibleRequest('cockpit', '/api/export/center/sources', d => {
     const formats = d.formats || [];
     if (!exportFormatsLoaded) {
       const tokensFmt = formats.filter(f => f.group === 'tokens');
@@ -1635,7 +1746,7 @@ async function refreshExportSources() {
       <div class="row"><span>2FA 更换成功任务</span><b>${c.rotate || 0}</b></div>
       <div class="row"><span>邮箱换绑成功任务</span><b>${c.rebind || 0}</b></div>
       <div class="row"><span>可导出格式</span><b>${formats.length} 种</b></div>`;
-  } catch (e) {}
+  }, invalidate);
 }
 async function runExport(format, fbId) {
   const fb = $(fbId);
@@ -1659,11 +1770,69 @@ $('exGenerateBtn').addEventListener('click', () => runExport($('exFormat').value
 $('exMatBtn').addEventListener('click', () => runExport($('exMatFormat').value, 'exMatFeedback'));
 
 /* ---------- 轮询 ---------- */
-async function refreshAll() { refreshRebind(); refreshRotate(); refreshCockpit(); refreshLogout(); refreshConfig(); }
-refreshAll();
+const taskPages = {
+  rebind: ['/api/tasks', renderRebind],
+  rotate: ['/api/rotate/tasks', renderRotate],
+  cockpit: ['/api/cockpit/tasks', renderCockpit],
+  logout: ['/api/logout/tasks', renderLogout],
+};
+const visibleRequests = new Map();
+function pageIsVisible(page) {
+  return activePage === page && document.visibilityState === 'visible';
+}
+function visibleRequest(page, path, render, invalidate = false) {
+  if (!pageIsVisible(page)) return Promise.resolve();
+  if (!visibleRequests.has(path)) visibleRequests.set(path, { revision: 0, request: null });
+  const state = visibleRequests.get(path);
+  if (invalidate) state.revision++;
+  const view = viewRevision;
+  const revision = state.revision;
+  if (state.request) {
+    const current = state.request;
+    if (current.view === view && current.revision === revision) return current.done;
+    return current.done.then(() => {
+      if (view === viewRevision && revision === state.revision) return visibleRequest(page, path, render);
+    });
+  }
+  const done = (async () => {
+    try {
+      const response = await fetch(path);
+      if (!response.ok) return;
+      const data = await response.json();
+      if (view === viewRevision && revision === state.revision && pageIsVisible(page)) render(data);
+    } catch (e) {
+      // A transient polling error leaves the last successful render in place.
+    }
+  })().finally(() => { state.request = null; });
+  state.request = { view, revision, done };
+  return done;
+}
+function refreshTaskPage(page, invalidate = false) {
+  const [path, render] = taskPages[page];
+  return visibleRequest(page, path, data => {
+    if (Array.isArray(data.tasks)) render(data.tasks, data);
+  }, invalidate);
+}
+async function pollActivePage(page, view) {
+  if (view !== viewRevision || !pageIsVisible(page)) return;
+  const tasks = refreshTaskPage(page);
+  if (page === 'cockpit') await Promise.all([tasks, refreshExportSources()]);
+  else await tasks;
+  if (view === viewRevision && pageIsVisible(page)) {
+    timer = setTimeout(() => pollActivePage(page, view), 2000);
+  }
+}
+function scheduleActivePage() {
+  clearTimeout(timer);
+  const view = ++viewRevision;
+  if (!pageIsVisible(activePage)) return;
+  if (activePage === 'doctor') refreshDoctor();
+  else if (activePage === 'config') refreshConfig(false);
+  else if (taskPages[activePage]) pollActivePage(activePage, view);
+}
+document.addEventListener('visibilitychange', scheduleActivePage);
 toggleMailMode();
-refreshExportSources();
-timer = setInterval(refreshAll, 2000);
+scheduleActivePage();
 </script>
 </body>
 </html>
