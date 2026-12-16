@@ -247,7 +247,6 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
 .tab[data-tab="cockpit"],#panel-cockpit{--glyph:var(--export);--heading:"Cockpit 导出"}
 .tab[data-tab="logout"],#panel-logout{--glyph:var(--export);--heading:"退出所有登录"}
 .tab[data-tab="doctor"],#panel-doctor{--glyph:var(--mfa);--heading:"环境自检"}
-.tab[data-tab="export"],#panel-export{--glyph:var(--sheet);--heading:"导出中心"}
 .tab[data-tab="config"],#panel-config{--glyph:var(--config);--heading:"本地配置"}
 .tab:last-child{margin-top:23px;position:relative}
 .tab:last-child:before{content:"";position:absolute;top:-16px;left:11px;right:11px;height:1px;background:#dfe4f0}
@@ -403,11 +402,10 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
 .form-grid.single{grid-template-columns:minmax(0,1fr)}
 .tabs{max-height:calc(100vh - 118px);overflow-y:auto;scrollbar-width:none}
 .tabs::-webkit-scrollbar{display:none}
-#panel-doctor.active,#panel-export.active{display:block}
-#panel-doctor.active .card,#panel-export.active .card{margin-bottom:18px}
+#panel-doctor.active{display:block}
+#panel-doctor.active .card{margin-bottom:18px}
 #panel-doctor .card{margin-top:0}
-#panel-export .card{margin-top:0}
-#panel-doctor.active:before,#panel-export.active:before{margin-bottom:22px}
+#panel-doctor.active:before{margin-bottom:22px}
 .doctor-summary{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:4px 0 14px;font-size:13.5px;color:#596781}
 .doctor-summary .badge{font-size:12.5px}
 .doctor-list{display:flex;flex-direction:column}
@@ -448,7 +446,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
     <div class="logo">GPT</div>
     <div>
       <h1>ChatGPT 账号运维台</h1>
-      <div class="sub">邮箱换绑 · 2FA 更换 · Cockpit 导出 · 退出所有登录 · 环境自检 · 导出中心</div>
+      <div class="sub">邮箱换绑 · 2FA 更换 · Cockpit 导出与多格式导出 · 退出所有登录 · 环境自检</div>
     </div>
     <div class="env">
       <span class="pill">最大并行 <b>5</b></span>
@@ -471,9 +469,6 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
     </div>
     <div class="tab" data-tab="doctor">
       <span class="ico">🩺</span> 环境自检
-    </div>
-    <div class="tab" data-tab="export">
-      <span class="ico">📦</span> 导出中心
     </div>
     <div class="tab" data-tab="config">
       <span class="ico">⚙️</span> 配置
@@ -669,6 +664,46 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
       </div>
       <div class="task-list" id="cockpitTaskList"></div>
     </div>
+
+    <!-- ============ 导出中心（已合并到 Cockpit 导出） ============ -->
+    <div class="card">
+      <h2><span class="ico">📦</span>授权文件导出（基于上方 Cockpit 导出成功账号）</h2>
+      <div class="desc">把上方 Cockpit 导出任务里授权成功的账号转换成其他工具可直接导入的格式；导出内容含登录令牌，请妥善保管</div>
+      <div class="form-grid single">
+        <div class="field">
+          <label>导出格式</label>
+          <select id="exFormat"></select>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="exGenerateBtn">生成并下载</button>
+        <span class="copy-btn" style="border:none;background:none;cursor:default;" id="exSourceInfo">可用账号：0</span>
+      </div>
+      <p class="feedback" id="exFeedback"></p>
+      <div class="export-note">支持 Cockpit Tools、Codex 官方 <code>auth.json</code>（多账号 ZIP）、Sub2API v1 导入包、CPA / CLIProxyAPI（JSON / JSONL / 分账号 ZIP）、Session JSON、PAT JSON、纯 refresh_token / access_token 清单。</div>
+    </div>
+
+    <div class="card">
+      <h2><span class="ico">📦</span>素材与任务结果导出</h2>
+      <div class="desc">导出各页签已成功任务的素材与结果，可直接用于备份或重新导入其他页签</div>
+      <div class="form-grid single">
+        <div class="field">
+          <label>导出内容</label>
+          <select id="exMatFormat"></select>
+        </div>
+      </div>
+      <div class="actions">
+        <button class="btn" id="exMatBtn">生成并下载</button>
+        <span class="copy-btn" style="border:none;background:none;cursor:default;" id="exMatInfo">可用来源：0</span>
+      </div>
+      <p class="feedback" id="exMatFeedback"></p>
+    </div>
+
+    <div class="card">
+      <h2><span class="ico">📦</span>当前可导出数据概览</h2>
+      <div class="desc">各类型成功任务数量，导出前可先确认数据来源</div>
+      <div class="export-list" id="exCounts"></div>
+    </div>
   </div>
 
   <!-- ============ 退出所有登录 ============ -->
@@ -737,48 +772,6 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
     </div>
   </div>
 
-  <!-- ============ 导出中心 ============ -->
-  <div class="panel" id="panel-export">
-    <div class="card">
-      <h2><span class="ico">📦</span>授权文件导出（基于 Cockpit 导出成功账号）</h2>
-      <div class="desc">把「Cockpit 导出」页签里授权成功的账号转换成其他工具可直接导入的格式；导出内容含登录令牌，请妥善保管</div>
-      <div class="form-grid single">
-        <div class="field">
-          <label>导出格式</label>
-          <select id="exFormat"></select>
-        </div>
-      </div>
-      <div class="actions">
-        <button class="btn" id="exGenerateBtn">生成并下载</button>
-        <span class="copy-btn" style="border:none;background:none;cursor:default;" id="exSourceInfo">可用账号：0</span>
-      </div>
-      <p class="feedback" id="exFeedback"></p>
-      <div class="export-note">支持 Cockpit Tools、Codex 官方 <code>auth.json</code>（多账号 ZIP）、Sub2API v1 导入包、CPA / CLIProxyAPI（JSON / JSONL / 分账号 ZIP）、Session JSON、PAT JSON、纯 refresh_token / access_token 清单。</div>
-    </div>
-
-    <div class="card">
-      <h2><span class="ico">📦</span>素材与任务结果导出</h2>
-      <div class="desc">导出各页签已成功任务的素材与结果，可直接用于备份或重新导入其他页签</div>
-      <div class="form-grid single">
-        <div class="field">
-          <label>导出内容</label>
-          <select id="exMatFormat"></select>
-        </div>
-      </div>
-      <div class="actions">
-        <button class="btn" id="exMatBtn">生成并下载</button>
-        <span class="copy-btn" style="border:none;background:none;cursor:default;" id="exMatInfo">可用来源：0</span>
-      </div>
-      <p class="feedback" id="exMatFeedback"></p>
-    </div>
-
-    <div class="card">
-      <h2><span class="ico">📦</span>当前可导出数据概览</h2>
-      <div class="desc">各类型成功任务数量，导出前可先确认数据来源</div>
-      <div class="export-list" id="exCounts"></div>
-    </div>
-  </div>
-
   <!-- ============ 配置 ============ -->
   <div class="panel" id="panel-config">
     <div class="card">
@@ -839,7 +832,7 @@ document.querySelectorAll('.tab').forEach(tab => {
     tab.classList.add('active');
     $('panel-' + tab.dataset.tab).classList.add('active');
     if (tab.dataset.tab === 'doctor') refreshDoctor();
-    if (tab.dataset.tab === 'export') refreshExportSources();
+    if (tab.dataset.tab === 'cockpit') refreshExportSources();
     if (tab.dataset.tab === 'config') refreshConfig();
   });
 });
@@ -1207,6 +1200,8 @@ async function refreshCockpit() {
     const r = await fetch('/api/cockpit/tasks');
     const data = await r.json();
     renderCockpit(data.tasks || []);
+    const panel = document.getElementById('panel-cockpit');
+    if (panel && panel.classList.contains('active')) refreshExportSources();
   } catch (e) {}
 }
 
