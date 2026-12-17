@@ -33,7 +33,10 @@ import threading
 import time
 import uuid
 import zipfile
-from task_pool import AdjustableExecutor as ThreadPoolExecutor, validate_parallel
+from task_pool import (AdjustableExecutor as ThreadPoolExecutor, TaskGroup, QueueFull, ServiceStopping,
+                       validate_parallel, validate_total_parallel, validate_queue_limit)
+from config_store import load_json_object, update_json_object, write_json_object
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -44,6 +47,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import mail_bridge  # 复用已验证的 Outlook 取件/验证码提取逻辑
 from lan_access import AccessPolicy
+
+SETTINGS_LOCK = threading.RLock()
+SUBMISSION_LOCK = threading.RLock()
+TASK_GROUP = None
 
 
 def data_root():
@@ -59,6 +66,8 @@ DEFAULTS = {
     "circuit_breaker_limit": 2,
     "port": 8000,
     "max_parallel": 5,
+    "max_total_parallel": 5,
+    "max_queued_tasks": 200,
     "mail_server": "https://mail.leadbee.cn",
     "mail_accounts_file": "accounts.txt",
     "mail_folder": "inbox",
@@ -93,17 +102,15 @@ def validate_port(value):
 def load_config(path):
     cfg = dict(DEFAULTS)
     p = Path(path)
-    if p.exists():
-        try:
-            data = json.loads(p.read_text(encoding="utf-8-sig"))
-            cfg.update({k: v for k, v in data.items() if v not in (None, "")})
-        except Exception as e:
-            print(f"[warn] config.json 解析失败，使用默认配置: {e}")
+    data = load_json_object(p, default={})
+    cfg.update({k: v for k, v in data.items() if v not in (None, "")})
 
     # 路径可移植：支持相对路径（相对项目根目录）、环境变量、~。
     cfg["_config_path"] = str(p.resolve())
     cfg["port"] = validate_port(cfg.get("port"))
     cfg["max_parallel"] = validate_parallel(cfg.get("max_parallel", 5))
+    cfg["max_total_parallel"] = validate_total_parallel(cfg.get("max_total_parallel", 5))
+    cfg["max_queued_tasks"] = validate_queue_limit(cfg.get("max_queued_tasks", 200))
     return cfg
 
 
@@ -608,10 +615,25 @@ def _masked_proxy_for_config():
 
 
 def apply_settings(payload, persist=True):
+    """Serialize validation, durable save and the matching live scheduler update."""
+    with SETTINGS_LOCK:
+        updates, saved = _apply_settings(payload, persist)
+        if TASK_GROUP is not None:
+            if "max_total_parallel" in updates or "max_queued_tasks" in updates:
+                TASK_GROUP.resize(max_running=CFG.get("max_total_parallel", 5),
+                                  max_queued=CFG.get("max_queued_tasks", 200))
+        return updates, saved
+
+
+def _apply_settings(payload, persist=True):
     """更新可热改的运行配置（代理 / 代理池 / 间隔 / 熔断），并按需写回 config.json。"""
     updates = {}
     if "max_parallel" in payload:
         updates["max_parallel"] = validate_parallel(payload["max_parallel"])
+    if "max_total_parallel" in payload:
+        updates["max_total_parallel"] = validate_total_parallel(payload["max_total_parallel"])
+    if "max_queued_tasks" in payload:
+        updates["max_queued_tasks"] = validate_queue_limit(payload["max_queued_tasks"])
     if "proxy" in payload:
         raw = str(payload.get("proxy") or "").strip()
         low = raw.lower()
@@ -663,23 +685,37 @@ def apply_settings(payload, persist=True):
             updates["manual_code_ttl_seconds"] = max(60, min(86400, int(payload.get("manual_code_ttl_seconds"))))
         except Exception:
             pass
-    for k, v in updates.items():
-        CFG[k] = v
     saved = False
     if persist and updates:
         path = CFG.get("_config_path")
         if path:
             try:
-                p = Path(path)
-                data = {}
-                if p.exists():
-                    data = json.loads(p.read_text(encoding="utf-8"))
-                data.update(updates)
-                p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-                saved = True
-            except Exception:
-                saved = False
+                update_json_object(path, updates)
+            except (OSError, ValueError) as exc:
+                raise ValueError("配置保存失败，当前运行设置未改变；请检查文件格式和目录写入权限。") from exc
+            saved = True
+    CFG.update(updates)
     return updates, saved
+
+
+def _reserve_tasks(manager, count):
+    group = getattr(manager.executor, "group", None)
+    return group.reserve(count) if group is not None else nullcontext()
+
+
+def _submit_managed_task(manager, task_id, previous=None):
+    """Rollback registration when admission fails, leaving no phantom queued task."""
+    try:
+        return manager.executor.submit(manager._run, task_id)
+    except BaseException:
+        with manager.lock:
+            if previous is None:
+                manager.tasks.pop(task_id, None)
+                if task_id in manager.order:
+                    manager.order.remove(task_id)
+            else:
+                manager.tasks[task_id] = previous
+        raise
 
 
 
@@ -840,7 +876,7 @@ class RebindManager:
         self.tasks = {}
         self.order = []
         self.lock = threading.Lock()
-        self.executor = ThreadPoolExecutor(max_workers=max_workers)
+        self.executor = ThreadPoolExecutor(max_workers=max_workers, group=TASK_GROUP)
         self.breaker = RiskBreaker()
         self.work_dir = data_root() / "work"
         self.work_dir.mkdir(exist_ok=True)
@@ -886,7 +922,7 @@ class RebindManager:
             task["_proxy"] = task_proxy_for(payload)
             self.tasks[task_id] = task
             self.order.append(task_id)
-        self.executor.submit(self._run, task_id)
+        _submit_managed_task(self, task_id)
         return task_id
 
     def _state_path(self, task_id):
@@ -1531,7 +1567,7 @@ class RotateManager:
         self.tasks = {}
         self.order = []
         self.lock = threading.Lock()
-        self.executor = ThreadPoolExecutor(max_workers=max_workers)
+        self.executor = ThreadPoolExecutor(max_workers=max_workers, group=TASK_GROUP)
         self.breaker = RiskBreaker()
         self.recovery_dir = data_root() / "work" / "2fa-recovery"
         self.recovery_warning = ""
@@ -1599,7 +1635,7 @@ class RotateManager:
             task["_proxy"] = task_proxy_for(payload)
             self.tasks[task_id] = task
             self.order.append(task_id)
-        self.executor.submit(self._run, task_id)
+        _submit_managed_task(self, task_id)
         return task_id
 
     def _run(self, task_id):
@@ -1808,7 +1844,7 @@ class LogoutManager:
         self.tasks = {}
         self.order = []
         self.lock = threading.Lock()
-        self.executor = ThreadPoolExecutor(max_workers=max_workers)
+        self.executor = ThreadPoolExecutor(max_workers=max_workers, group=TASK_GROUP)
         self.breaker = RiskBreaker()
         self.script = ROOT / "extras" / "gpt2fa" / "logout_all.py"
         self.work_dir = data_root() / "work" / "logout"
@@ -1838,7 +1874,7 @@ class LogoutManager:
             task["_proxy"] = task_proxy_for(payload)
             self.tasks[task_id] = task
             self.order.append(task_id)
-        self.executor.submit(self._run, task_id)
+        _submit_managed_task(self, task_id)
         return task_id
 
     def retry(self, task_id):
@@ -1849,6 +1885,7 @@ class LogoutManager:
                 return False, "任务不存在"
             if task["status"] != "failed":
                 return False, "只有失败任务可以重试"
+            previous = dict(task)
             task["status"] = "queued"
             task["step"] = "等待重试"
             task["message"] = ""
@@ -1856,7 +1893,7 @@ class LogoutManager:
             task.pop("raw_code", None)
             task["started"] = None
             task["finished"] = None
-        self.executor.submit(self._run, task_id)
+        _submit_managed_task(self, task_id, previous)
         return True, ""
 
     def retry_failed(self):
@@ -1864,18 +1901,8 @@ class LogoutManager:
         with self.lock:
             ids = [tid for tid in self.order
                    if self.tasks[tid]["status"] == "failed" and not self.tasks[tid].get("_missing")]
-            for tid in ids:
-                task = self.tasks[tid]
-                task["status"] = "queued"
-                task["step"] = "等待重试"
-                task["message"] = ""
-                task["device_count"] = 0
-                task.pop("raw_code", None)
-                task["started"] = None
-                task["finished"] = None
-        for tid in ids:
-            self.executor.submit(self._run, tid)
-        return ids
+        with _reserve_tasks(self, len(ids)):
+            return [tid for tid in ids if self.retry(tid)[0]]
 
     @staticmethod
     def _is_transient(message, code=""):
@@ -2147,7 +2174,7 @@ class CockpitManager:
         self.tasks = {}
         self.order = []
         self.lock = threading.Lock()
-        self.executor = ThreadPoolExecutor(max_workers=max_workers)
+        self.executor = ThreadPoolExecutor(max_workers=max_workers, group=TASK_GROUP)
         self.breaker = RiskBreaker()
         out_dir = Path(CFG.get("cockpit_output_dir") or "work/cockpit")
         if not out_dir.is_absolute():
@@ -2180,7 +2207,7 @@ class CockpitManager:
             task["_proxy"] = task_proxy_for(payload)
             self.tasks[task_id] = task
             self.order.append(task_id)
-        self.executor.submit(self._run, task_id)
+        _submit_managed_task(self, task_id)
         return task_id
 
     def _run(self, task_id):
@@ -2331,6 +2358,7 @@ class CockpitManager:
                 return False, "任务正在运行，无需重试"
             if not (t.get("email") and t.get("password") and t.get("totp_secret")):
                 return False, "该任务缺少账号信息，请重新提交"
+            previous = dict(t)
             t["status"] = "queued"
             t["step"] = "等待重试提取"
             t["message"] = ""
@@ -2340,7 +2368,7 @@ class CockpitManager:
             t["started"] = None
             t["finished"] = None
             t.pop("_out_path", None)
-        self.executor.submit(self._run, task_id)
+        _submit_managed_task(self, task_id, previous)
         return True, ""
 
     def retry_failed(self):
@@ -2348,10 +2376,11 @@ class CockpitManager:
         with self.lock:
             ids = [tid for tid in self.order if self.tasks[tid].get("status") == "failed"]
         done = []
-        for tid in ids:
-            ok, _ = self.retry(tid)
-            if ok:
-                done.append(tid)
+        with _reserve_tasks(self, len(ids)):
+            for tid in ids:
+                ok, _ = self.retry(tid)
+                if ok:
+                    done.append(tid)
         return done
 
     def list_tasks(self):
@@ -2772,6 +2801,8 @@ class AppHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        if code in (429, 503):
+            self.send_header("Retry-After", "5")
         self.end_headers()
         self.wfile.write(body)
 
@@ -2865,6 +2896,10 @@ class AppHandler(BaseHTTPRequestHandler):
                 "manual_code_ttl_seconds": CFG.get("manual_code_ttl_seconds", 1800),
                 "engine": "python",
                 "max_parallel": CFG.get("max_parallel"),
+                "max_total_parallel": CFG.get("max_total_parallel", 5),
+                "max_queued_tasks": CFG.get("max_queued_tasks", 200),
+                "scheduler": (getattr(self.server, "task_group", None) or TASK_GROUP).snapshot()
+                    if (getattr(self.server, "task_group", None) or TASK_GROUP) is not None else {},
                 "port": CFG.get("port"),
             })
             return
@@ -2937,6 +2972,52 @@ class AppHandler(BaseHTTPRequestHandler):
             self._reject(400, "请求体长度无效或读取失败")
             return
 
+        try:
+            self._dispatch_post(path)
+        except QueueFull:
+            self._json(429, {"error": "排队容量不足，本批任务未提交；请分批提交或等完成后重试。", "code": "queue_full"})
+        except ServiceStopping:
+            self._json(503, {"error": "服务正在停止，暂不接收新任务，请在服务恢复后重试。", "code": "service_stopping"})
+
+    def _dispatch_post(self, path):
+        single = {"/api/submit", "/api/rotate/submit", "/api/cockpit/submit", "/api/logout/submit"}
+        batch = {"/api/submit_batch", "/api/rotate/submit_batch", "/api/cockpit/submit_batch", "/api/logout/submit_batch"}
+        retry = {"/api/cockpit/retry", "/api/logout/retry"}
+        if path not in single | batch | retry | {"/api/submit_paired"}:
+            return self._post_routes(path)
+        try:
+            payload = json.loads(self._read_body().decode("utf-8"))
+            if not isinstance(payload, dict):
+                raise ValueError()
+            count = 1 if path in single else 0
+            if path in batch:
+                tasks = payload.get("tasks", [])
+                if not isinstance(tasks, list) or any(not isinstance(task, dict) for task in tasks):
+                    raise ValueError()
+                count = len(tasks)
+            task_payloads = [payload] if path in single else payload.get("tasks", []) if path in batch else []
+            text_fields = ("email", "old_email", "new_email", "password", "totp_secret", "new_client_id", "new_refresh_token", "proxy", "mail_mode")
+            if any(task.get(key) is not None and not isinstance(task.get(key), str)
+                   for task in task_payloads for key in text_fields):
+                raise ValueError()
+            if path == "/api/submit_paired":
+                old, new = payload.get("old_lines", []), payload.get("new_lines", [])
+                if not isinstance(old, list) or not isinstance(new, list) or any(not isinstance(line, str) for line in old + new):
+                    raise ValueError()
+                count = sum(len(line.split("----")) >= 3 for line in old) if len(old) == len(new) else 0
+        except (ValueError, UnicodeError):
+            self._json(400, {"error": "任务数据格式错误，请检查输入。"})
+            return
+        group = getattr(self.server, "task_group", None) or TASK_GROUP
+        # Admission and shutdown share this lock. A batch is registered entirely
+        # before shutdown closes the group, or is rejected without registration.
+        with SUBMISSION_LOCK:
+            reservation = group.reserve(count) if group is not None and path not in retry else nullcontext()
+            with reservation:
+                return self._post_routes(path)
+
+    def _post_routes(self, path):
+
         if path == "/api/task/credentials":
             try:
                 payload = json.loads(self._read_body().decode("utf-8"))
@@ -2970,14 +3051,15 @@ class AppHandler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "请求体格式错误"})
                 return
             try:
-                updates, saved = apply_settings(payload, persist=True)
+                with SETTINGS_LOCK:
+                    updates, saved = apply_settings(payload, persist=True)
+                    if "max_parallel" in updates:
+                        for manager in (self.manager, self.rotate_manager, self.cockpit_manager, self.logout_manager):
+                            if manager is not None:
+                                manager.executor.resize(updates["max_parallel"])
             except Exception as exc:
                 self._json(400, {"error": str(exc)})
                 return
-            if "max_parallel" in updates:
-                for manager in (self.manager, self.rotate_manager, self.cockpit_manager, self.logout_manager):
-                    if manager is not None:
-                        manager.executor.resize(updates["max_parallel"])
             proxy_url, proxy_source = resolve_proxy(force=True)
             self._json(200, {
                 "ok": True, "saved": saved, "updated": updates,
@@ -3283,12 +3365,13 @@ def main():
     access = AccessPolicy.from_env(args.host)
     storage = Path(args.data_dir).expanduser().resolve()
     storage.mkdir(parents=True, exist_ok=True)
-    global CFG
+    global CFG, TASK_GROUP
     CFG = load_config(args.config or storage / "config.json")
     CFG["_data_dir"] = str(storage)
     port_override = args.port if args.port is not None else os.environ.get("CONSOLE_PORT")
     if port_override is not None:
         CFG["port"] = validate_port(port_override)
+    TASK_GROUP = TaskGroup(max_running=CFG["max_total_parallel"], max_queued=CFG["max_queued_tasks"])
 
     # 取件 API 地址也走配置，便于迁移
     mail_base = str(CFG.get("mail_server") or "https://mail.leadbee.cn").rstrip("/")
@@ -3301,12 +3384,16 @@ def main():
     with RuntimeDirectoryLock(storage / "work"):
         config_path = Path(CFG["_config_path"])
         if not config_path.exists():
-            config_path.write_text(json.dumps({k: v for k, v in CFG.items() if not k.startswith("_")},
-                                             ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            write_json_object(config_path, {k: v for k, v in CFG.items() if not k.startswith("_")})
         with ThreadingHTTPServer((access.host, port), AppHandler) as server:
             server.access_policy = access
+            server.task_group = TASK_GROUP
             old_term = signal.getsignal(signal.SIGTERM)
-            signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
+            def stop_server():
+                with SUBMISSION_LOCK:
+                    TASK_GROUP.shutdown(wait=False, cancel_futures=True)
+                server.shutdown()
+            signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=stop_server, daemon=True).start())
             managers = []
             try:
                 for cls in (RebindManager, RotateManager, CockpitManager, LogoutManager):
@@ -3326,8 +3413,9 @@ def main():
                 print("\n[i] 已停止")
             finally:
                 signal.signal(signal.SIGTERM, old_term)
-                for manager in managers:
-                    manager.executor.shutdown(wait=True, cancel_futures=True)
+                with SUBMISSION_LOCK:
+                    TASK_GROUP.shutdown(wait=False, cancel_futures=True)
+                TASK_GROUP.shutdown(wait=True, cancel_futures=True)
 
 
 if __name__ == "__main__":

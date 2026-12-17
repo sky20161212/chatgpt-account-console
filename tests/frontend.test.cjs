@@ -56,17 +56,87 @@ function deferred() {
 
 test('navigation order and editable concurrency live in configuration', async t => {
   const { page, requests } = await open(t, {
-    '/api/config': () => ({ data: { max_parallel: 5, proxy: 'direct' } }),
+    '/api/config': () => ({ data: { max_parallel: 5, proxy: 'direct',
+      scheduler: { running: 2, queued: 7, reserved: 0, accepting: true, max_running: 5, max_queued: 200 } } }),
     '/api/settings': body => ({ data: { saved: true, updated: body } }),
   });
   assert.deepEqual(await page.locator('.tabs .tab').evaluateAll(tabs => tabs.map(tab => tab.dataset.tab)),
     ['doctor', 'rebind', 'rotate', 'logout', 'cockpit', 'config']);
   await page.locator('.tab[data-tab="config"]').click();
+  await until(page, '#configList', '7 / 200');
+  assert.equal(await page.locator('#cfgTotalParallel').inputValue(), '5');
+  assert.equal(await page.locator('#cfgQueueLimit').inputValue(), '200');
   await page.locator('#cfgParallel').fill('3');
+  await page.locator('#cfgTotalParallel').fill('8');
+  await page.locator('#cfgQueueLimit').fill('350');
   await page.locator('#cfgSaveBtn').click();
   await until(page, '#cfgFeedback', '设置已保存');
   assert.equal(requests.find(request => request.path === '/api/settings').body.max_parallel, 3);
+  assert.equal(requests.find(request => request.path === '/api/settings').body.max_total_parallel, 8);
+  assert.equal(requests.find(request => request.path === '/api/settings').body.max_queued_tasks, 350);
 });
+
+test('configuration rejects invalid global limits before sending settings', async t => {
+  const { page, requests } = await open(t, {
+    '/api/config': () => ({ data: { max_parallel: 5, max_total_parallel: 8, max_queued_tasks: 350 } }),
+  });
+  await page.locator('.tab[data-tab="config"]').click();
+  await page.waitForFunction(() => document.querySelector('#cfgQueueLimit').value === '350');
+  for (const invalid of ['0', '129', '1.5', '']) {
+    await page.locator('#cfgTotalParallel').fill(invalid);
+    await page.locator('#cfgSaveBtn').click();
+    await until(page, '#cfgFeedback', '总并发上限必须');
+  }
+  await page.locator('#cfgTotalParallel').fill('128');
+  for (const invalid of ['0', '10001', '2.5', '']) {
+    await page.locator('#cfgQueueLimit').fill(invalid);
+    await page.locator('#cfgSaveBtn').click();
+    await until(page, '#cfgFeedback', '排队上限必须');
+  }
+  assert.equal(requests.some(request => request.path === '/api/settings'), false);
+});
+
+test('failed atomic configuration save retains draft while overview refreshes', async t => {
+  let configRequests = 0;
+  const { page, requests } = await open(t, {
+    '/api/config': () => ({ data: { max_parallel: 5, max_total_parallel: 5, max_queued_tasks: 200,
+      scheduler: { running: ++configRequests, queued: 9, accepting: true, max_running: 5, max_queued: 200 } } }),
+    '/api/settings': () => ({ status: 400, data: { error: '配置写入失败：模拟磁盘只读' } }),
+  });
+  await page.locator('.tab[data-tab="config"]').click();
+  await until(page, '#configList', '9 / 200');
+  await page.locator('#cfgTotalParallel').fill('12');
+  await page.locator('#cfgQueueLimit').fill('321');
+  const beforeSave = requests.filter(request => request.path === '/api/config').length;
+  await page.locator('#cfgSaveBtn').click();
+  await until(page, '#cfgFeedback', '配置写入失败');
+  assert.equal(await page.locator('#cfgFeedback').evaluate(el => el.classList.contains('error')), true);
+  assert.equal(requests.filter(request => request.path === '/api/config').length, beforeSave);
+  const beforeRefresh = requests.filter(request => request.path === '/api/config').length;
+  await page.evaluate(() => refreshConfig());
+  assert.equal(requests.filter(request => request.path === '/api/config').length, beforeRefresh + 1);
+  assert.equal(await page.locator('#cfgTotalParallel').inputValue(), '12');
+  assert.equal(await page.locator('#cfgQueueLimit').inputValue(), '321');
+  assert.equal(await page.locator('#cfgSaveBtn').isDisabled(), false);
+});
+
+for (const status of [429, 503]) {
+  test(`HTTP ${status} batch rejection preserves the complete pasted draft`, async t => {
+    const message = status === 429 ? '排队已满，请分批提交或等完成后重试' : '服务正在停止，暂不接收新任务';
+    const { page, requests } = await open(t, {
+      '/api/logout/submit_batch': () => ({ status, data: { error: message } }),
+    });
+    const draft = '# comment\nmock@example.test----demo----ABCD\ninvalid';
+    await page.locator('.tab[data-tab="logout"]').click();
+    await page.locator('#lTextarea').fill(draft);
+    await page.locator('#lPasteBtn').click();
+    await page.locator('#batchConfirm').click();
+    await until(page, '#lPasteFeedback', message);
+    assert.equal(await page.locator('#lTextarea').inputValue(), draft);
+    assert.equal(await page.locator('#lPasteBtn').isDisabled(), false);
+    assert.equal(requests.filter(request => request.path === '/api/logout/submit_batch').length, 1);
+  });
+}
 
 test('reuse 2FA results fills export draft with latest successful key without submitting', async t => {
   const { page, requests } = await open(t, {

@@ -26,7 +26,9 @@
 > - **方式 C · NAS / 树莓派 / RISC-V**：从 Releases 下载对应架构的 Docker 镜像包，导入后使用附带的 `compose.yaml` 后台运行。同一局域网通过 `http://设备IP:8000` 访问，首次访问需输入控制台口令。详见 [部署说明](docs/deployment.md)。
 
 左侧目录依次为 **环境自检 → 邮箱换绑 → 2FA 更换 → 退出所有登录 → 导出中心 → 配置**。
-在“配置”中可设置每个队列的线程数，范围为 1–32，保存后立即生效并持久化。降低上限时，已经运行的任务继续完成，排队任务按新上限启动。四个队列同时使用时，总任务并发最高可达设定值的四倍。
+在“配置”中可设置每个队列的线程数（默认 5，范围 1–32）、所有队列的总并发上限（默认 5，范围 1–128）和总排队上限（默认 200，范围 1–10000），保存后立即生效并持久化。任务同时受每队列和全局并发两层约束。降低并发上限不会打断已运行任务；缩小排队上限不会丢弃现存任务，超出上限期间暂拒新任务。
+
+容量不足时整批拒绝提交（HTTP 429），输入保留，可分批或等任务完成后重试；服务停止接收时返回 HTTP 503。后台关闭时先统一停止所有队列的调度，再取消排队任务并等待已运行任务收尾。
 导出中心的“复用 2FA 更换结果”可将最新成功结果填入输入框，确认后再提交。待激活结果会跳过，重启恢复记录缺少原密码时需手动补齐。
 
 ---
@@ -276,6 +278,8 @@ http://user:pass@host:port
 | `circuit_breaker_limit` | `2` | 同一队列连续风控次数达到该值后自动熔断剩余任务；`0` 关闭（1~20） |
 | `port` | `8000` | 程序监听端口，Docker 内部固定为 8000，外部端口通过 Compose 映射 |
 | `max_parallel` | `5` | 每个队列最大线程数，1–32，可在配置页保存后实时调整 |
+| `max_total_parallel` | `5` | 所有队列的总并发上限，1–128，可实时调整 |
+| `max_queued_tasks` | `200` | 所有队列的总排队上限，1–10000，容量不足时整批拒绝 |
 | `mail_server` | `https://mail.leadbee.cn` | 新邮箱取件服务地址（自动拼接 `/api`） |
 | `mail_accounts_file` | `accounts.txt` | 新邮箱凭证文件（refreshToken 自动回写） |
 | `mail_folder` | `inbox` | 取件文件夹，`inbox` 或 `junk` |
@@ -284,7 +288,7 @@ http://user:pass@host:port
 | `manual_code_ttl_seconds` | `1800` | 手动填码会话有效期（秒，60~86400）；超时的「待填码」任务自动转为失败并提示重新提交，重发验证码会重新计时 |
 | `cockpit_output_dir` | `work/cockpit` | Cockpit JSON 输出目录（含令牌明文，注意清理） |
 
-修改配置后重启服务生效；其中 `proxy`、`proxy_pool`、`delay_min_seconds`、`delay_max_seconds`、`circuit_breaker_limit`、`manual_code_ttl_seconds` 六项也可在网页「配置」页签修改，保存后立即生效并写回 `config.json`（保留其余字段）。
+修改配置后重启服务生效；其中 `max_parallel`、`max_total_parallel`、`max_queued_tasks`、`proxy`、`proxy_pool`、`delay_min_seconds`、`delay_max_seconds`、`circuit_breaker_limit`、`manual_code_ttl_seconds` 也可在网页「配置」页签修改。保存通过原子替换写回 `config.json`，保留其余字段，成功后立即生效；写入失败时显示错误并保留原配置和编辑内容。配置概览显示当前总运行数、总排队数与对应上限。
 
 ---
 

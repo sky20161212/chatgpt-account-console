@@ -4,6 +4,7 @@
 !app.py
 !lan_access.py
 !task_pool.py
+!config_store.py
 !mail_bridge.py
 !recovery_store.py
 !index.html
