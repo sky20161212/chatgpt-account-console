@@ -6,6 +6,9 @@ import threading
 import unittest
 import weakref
 import gc
+import http.client
+import json
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -124,6 +127,40 @@ class PoolTests(unittest.TestCase):
             finally:
                 for manager in managers:
                     manager.executor.shutdown()
+
+    def test_settings_endpoint_resizes_existing_pool_and_persists_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "config.json"
+            config.write_text('{}', encoding="utf-8")
+            pool = AdjustableExecutor(1)
+            handler = type("SettingsFixture", (app.AppHandler,), {
+                "manager": SimpleNamespace(executor=pool),
+                "rotate_manager": None, "cockpit_manager": None, "logout_manager": None,
+            })
+            server = app.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with patch.object(app, "CFG", {"_config_path": str(config), "proxy": "direct", "max_parallel": 1}):
+                    client = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
+                    try:
+                        client.request("POST", "/api/settings", json.dumps({"max_parallel": 2}),
+                                       {"Content-Type": "application/json"})
+                        response = client.getresponse()
+                        self.assertEqual(response.status, 200)
+                        self.assertTrue(json.loads(response.read())["saved"])
+                    finally:
+                        client.close()
+                    self.assertEqual(json.loads(config.read_text(encoding="utf-8"))["max_parallel"], 2)
+                    both_started = threading.Barrier(2)
+                    futures = [pool.submit(lambda: both_started.wait(timeout=2)) for _ in range(2)]
+                    for future in futures:
+                        future.result(3)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(3)
+                pool.shutdown(cancel_futures=True)
 
 
 if __name__ == "__main__":

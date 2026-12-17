@@ -253,7 +253,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
 .tab[data-tab="cockpit"],#panel-cockpit{--glyph:var(--export);--heading:"导出中心"}
 .tab[data-tab="logout"],#panel-logout{--glyph:var(--export);--heading:"退出所有登录"}
 .tab[data-tab="doctor"],#panel-doctor{--glyph:var(--mfa);--heading:"环境自检"}
-.tab[data-tab="config"],#panel-config{--glyph:var(--config);--heading:"本地配置"}
+.tab[data-tab="config"],#panel-config{--glyph:var(--config);--heading:"配置"}
 .tab:last-child{margin-top:23px;position:relative}
 .tab:last-child:before{content:"";position:absolute;top:-16px;left:11px;right:11px;height:1px;background:#dfe4f0}
 .tab:last-child:after{content:""}
@@ -804,7 +804,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
         <div class="empty">加载中...</div>
       </div>
       <div class="fmt-hint" style="margin-top:14px;">
-        迁移到新电脑时：修改项目根目录的 <b>config.json</b> 里的 <b>proxy</b>（默认 <b>auto</b>：自动依次读取环境变量、系统代理或本机常见代理端口；也可填 <b>socks5h://127.0.0.1:7897</b> 等固定地址，或填 <b>direct</b> 强制直连）。协议操作全部走自带的 <b>extras/pyops.py</b> + <b>extras/gpt2fa</b> 纯 Python 模块，<b>不需要安装 Node.js 或 npm 依赖</b>，无需再配置脚本路径。
+        配置保存在当前数据目录的 <b>config.json</b>，也可直接在下方修改并保存。代理默认 <b>auto</b>，可填写固定地址或 <b>direct</b> 直连。Docker 中的 <b>127.0.0.1</b> 指容器自身，使用其他设备上的代理时请填写该设备的局域网地址。运行程序无需 Node.js 或 npm。
       </div>
     </div>
 
