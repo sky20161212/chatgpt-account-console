@@ -1,5 +1,6 @@
 """Failed-account export uses synthetic input and never contacts an upstream service."""
 import http.client
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -159,7 +160,7 @@ class FailedExportTests(unittest.TestCase):
     def test_schema_addition_opens_prior_v1_database(self):
         self.seed("old-schema", archived=True)
         self.history.close()
-        with sqlite3.connect(self.history.store.path) as connection:
+        with closing(sqlite3.connect(self.history.store.path)) as connection, connection:
             connection.execute("DROP TABLE failed_export_marks")
             self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 1)
         reopened = HistoryService(self.root)
@@ -170,14 +171,14 @@ class FailedExportTests(unittest.TestCase):
         self.seed("changed", archived=True)
         prepared = self.history.prepare_failed_export("rotate")
         # Simulate a second, older process writing without knowledge of markers.
-        with sqlite3.connect(self.history.store.path) as connection:
+        with closing(sqlite3.connect(self.history.store.path)) as connection, connection:
             summary = json.loads(connection.execute("SELECT summary FROM tasks WHERE id='changed'").fetchone()[0])
             summary["message"] = "different failure"
             connection.execute("UPDATE tasks SET summary=? WHERE id='changed'", (json.dumps(summary),))
         self.assertEqual(self.history.dismiss_failed_export(prepared["export_id"])["hidden"], 0)
         prepared = self.history.prepare_failed_export("rotate")
         self.history.dismiss_failed_export(prepared["export_id"])
-        with sqlite3.connect(self.history.store.path) as connection:
+        with closing(sqlite3.connect(self.history.store.path)) as connection, connection:
             summary["finished"] += 1
             connection.execute("UPDATE tasks SET summary=? WHERE id='changed'", (json.dumps(summary),))
         self.assertEqual(self.history.page("rotate", include_exported=False)["total"], 1)
@@ -201,12 +202,15 @@ class FailedExportTests(unittest.TestCase):
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            def request(path, body=None, headers=None):
+            def request(path, body=None, headers=None, headers_only=False):
                 client = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=3)
                 try:
+                    encoded = None if body is None else json.dumps(body)
+                    fields = dict(headers or ({"Content-Type": "application/json"} if body is not None else {}))
+                    if headers_only:
+                        fields["Content-Length"] = str(len(encoded.encode("utf-8")))
                     client.request("GET" if body is None else "POST", path,
-                                   None if body is None else json.dumps(body),
-                                   headers or ({"Content-Type": "application/json"} if body is not None else {}))
+                                   None if headers_only else encoded, fields)
                     response = client.getresponse()
                     self.assertEqual(response.getheader("Cache-Control"), "no-store")
                     return response.status, json.loads(response.read())
@@ -224,9 +228,9 @@ class FailedExportTests(unittest.TestCase):
             for headers, expected in (({"Content-Type": "text/plain"}, 415),
                                       ({"Content-Type": "application/json", "Origin": "https://external.invalid"}, 403),
                                       ({"Content-Type": "application/json", "Host": "external.invalid"}, 403)):
-                self.assertEqual(request("/api/failed-accounts/export", {"kind": "rotate"}, headers)[0], expected)
+                self.assertEqual(request("/api/failed-accounts/export", {"kind": "rotate"}, headers, headers_only=True)[0], expected)
             server.access_policy = AccessPolicy(password="synthetic-console-only")
-            self.assertEqual(request("/api/failed-accounts/export", {"kind": "rotate"})[0], 401)
+            self.assertEqual(request("/api/failed-accounts/export", {"kind": "rotate"}, headers_only=True)[0], 401)
         finally:
             server.shutdown()
             server.server_close()
