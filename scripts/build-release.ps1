@@ -30,6 +30,7 @@ foreach ($asset in @($archiveName, 'SHA256SUMS.txt')) {
 $appFiles = @(
     'LICENSE',
     'README.md',
+    'docs/deployment.md',
     '先看这里.txt',
     'app.py',
     'lan_access.py',

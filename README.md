@@ -2,16 +2,16 @@
 
 # ChatGPT 账号运维台
 
-**纯本机运行的 ChatGPT 账号网页运维台：换绑邮箱 · 更换 2FA · 导出 Cockpit JSON · 退出所有登录 · 环境自检 · 多格式导出**
+**支持 Windows 本机与 NAS 局域网部署的 ChatGPT 账号网页运维台，提供环境自检、邮箱换绑、2FA 更换、退出登录和多格式导出。**
 
 [![License](https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)](#环境要求)
 [![ZeroNode](https://img.shields.io/badge/runtime-纯%20Python%20·%20无需%20Node-16a34a?style=flat-square)](#环境要求)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0ea5e9?style=flat-square)](#环境要求)
 [![Proxy](https://img.shields.io/badge/proxy-auto-10b981?style=flat-square)](#代理自动出站默认-proxy-auto)
-[![Local](https://img.shields.io/badge/仅本机-127.0.0.1%3A8000-6366f1?style=flat-square)](#安全与隐私)
+[![Local](https://img.shields.io/badge/本机与局域网-Docker-6366f1?style=flat-square)](docs/deployment.md)
 
-只监听 `127.0.0.1` · 无需数据库 · 无需登录 · 代理池轮换 · 自动出站 · 防风控熔断 · 四个页签各自排队并发
+默认本机免登录 · 局域网模式强制口令认证 · 无需数据库 · 四个任务队列独立并发 · 配置页实时调整线程数
 
 [核心功能](#核心功能) · [整体架构](#整体架构) · [快速开始](#快速开始) · [代理自动出站](#代理自动出站默认-proxy-auto) · [使用说明](#使用说明) · [常见问题](#常见问题)
 
@@ -23,6 +23,11 @@
 >
 > - **方式 A · Windows 绿色版**：从 [Releases](https://github.com/sky20161212/chatgpt-account-console/releases/latest) 下载 `windows-x64.zip`，完整解压后双击 **`ChatGPT账号运维台.exe`**。内置 Python 和依赖，无需安装环境；无黑窗口，托盘驻留，自动打开 `http://127.0.0.1:8000`，右键托盘图标可退出。
 > - **方式 B · 命令行启动**：装好依赖后执行 `python app.py --config config.json`（Windows 也可双击 `start.bat`），浏览器打开 **http://127.0.0.1:8000**。
+> - **方式 C · NAS / 树莓派 / RISC-V**：从 Releases 下载对应架构的 Docker 镜像包，导入后使用附带的 `compose.yaml` 后台运行。同一局域网通过 `http://设备IP:8000` 访问，首次访问需输入控制台口令。详见 [部署说明](docs/deployment.md)。
+
+左侧目录依次为 **环境自检 → 邮箱换绑 → 2FA 更换 → 退出所有登录 → 导出中心 → 配置**。
+在“配置”中可设置每个队列的线程数，范围为 1–32，保存后立即生效并持久化。降低上限时，已经运行的任务继续完成，排队任务按新上限启动。四个队列同时使用时，总任务并发最高可达设定值的四倍。
+导出中心的“复用 2FA 更换结果”可将最新成功结果填入输入框，确认后再提交。待激活结果会跳过，重启恢复记录缺少原密码时需手动补齐。
 
 ---
 
@@ -39,7 +44,7 @@
 
 设计取向是 **「零配置、纯本地、可批量」**：
 
-- **纯本地运行**：后端只用 Python 标准库提供 HTTP 服务，只绑定 `127.0.0.1`，不对外网开放，也不上传任何账号数据。
+- **本机与局域网**：默认绑定 `127.0.0.1`。显式启用局域网模式时强制配置访问口令，支持 NAS Docker 后台服务和独立数据卷。账号操作由部署设备发往对应服务接口。
 - **自动代理出站**：`proxy` 默认 `auto`，自动跟随环境变量 / Windows 系统代理 / 本机 Clash 等常见代理端口，零配置即可用；也可在配置页填入多行代理池按任务轮换。
 - **防风控保护**：多任务同时排队/运行时自动加入随机间隔，遇到 429 / Cloudflare / Turnstile 等风控信号连续达到阈值后自动熔断剩余任务。
 - **四页签独立队列**：换绑、换 2FA、导出中心、退出登录各用各的任务队列，最大并行数可调，支持单条、批量粘贴、txt 导入与双文件配对导入；导出中心已把 Cockpit 授权导出与多格式导出合并在一页，另设环境自检页签。
@@ -210,7 +215,9 @@ Copy-Item launcher\ChatGPT-Console-Launcher.exe .\ChatGPT账号运维台.exe
 
 仓库的 **Actions → Build and release → Run workflow** 可输入版本号（如 `v1.0.0`），由 GitHub 的 Windows runner 构建完整绿色版。也可以推送 `v1.0.0` 这样的版本标签触发发布。
 
-流程会安装依赖、运行离线单测、编译启动器、下载并校验官方嵌入式 Python，然后在全新解压目录测试自带运行时、协议入口、EXE 和本机 API。检查通过后自动上传 Windows x64 ZIP 与 `SHA256SUMS.txt` 到 Releases；手动运行时，版本标签在发布阶段才创建。已有版本不会覆盖，下一次发布请使用新版本号。
+发布工作流会在 GitHub 云端并行构建 Windows x64 ZIP 和四种 Linux 架构的 Docker 镜像。每种镜像均运行目标架构的离线测试，以及认证、原生依赖、持久化和重启检查。全部通过后才发布 Release，并附校验文件、Compose 与环境变量模板。手动运行时，版本标签在发布阶段创建，已有版本不会覆盖。
+
+amd64 和 arm64 使用对应架构的 GitHub 托管机器，arm/v7 与 riscv64 通过 QEMU 执行。模拟环境通过不代表已在每个 NAS 或开发板型号上实机验证。日常 push / PR 继续执行常规 CI，正式发版通过版本标签或手动发布工作流触发。
 
 绿色版支持 Windows 10/11 x64，内置 Python 3.13.17 和 `curl_cffi`。只打包程序、依赖、许可证及示例文件，`config.json`、真实账号和 `work/` 不会进入发行包。源码仍可用于 macOS / Linux。
 
@@ -267,8 +274,8 @@ http://user:pass@host:port
 | `delay_min_seconds` | `3` | 多任务同时排队/运行时，后续任务开始前的最小随机等待秒数（0~60） |
 | `delay_max_seconds` | `8` | 最大随机等待秒数（0~120，自动修正为不小于最小值） |
 | `circuit_breaker_limit` | `2` | 同一队列连续风控次数达到该值后自动熔断剩余任务；`0` 关闭（1~20） |
-| `port` | `8000` | 监听端口（只绑定 `127.0.0.1`） |
-| `max_parallel` | `5` | 每个页签独立队列的最大并行数，超出自动排队 |
+| `port` | `8000` | 程序监听端口，Docker 内部固定为 8000，外部端口通过 Compose 映射 |
+| `max_parallel` | `5` | 每个队列最大线程数，1–32，可在配置页保存后实时调整 |
 | `mail_server` | `https://mail.leadbee.cn` | 新邮箱取件服务地址（自动拼接 `/api`） |
 | `mail_accounts_file` | `accounts.txt` | 新邮箱凭证文件（refreshToken 自动回写） |
 | `mail_folder` | `inbox` | 取件文件夹，`inbox` 或 `junk` |
@@ -384,7 +391,7 @@ http://user:pass@host:port
 <details>
 <summary><strong>7. macOS / Linux 怎么启动？</strong></summary>
 
-执行 `chmod +x start.sh && ./start.sh`；底层脚本调用 `python`，如本机只有 `python3` 请自行配置别名。
+执行 `sh start.sh`，脚本优先选择 `python3`，其次为 `python`，并将命令行参数传递给服务。NAS 后台部署见 [部署说明](docs/deployment.md)。
 </details>
 
 <details>
@@ -415,11 +422,11 @@ http://user:pass@host:port
 
 ## 安全与隐私
 
-- 所有密码、TOTP 密钥、邮箱凭证只在本机脚本与内存中使用；服务只监听 `127.0.0.1`。
+- 默认本机模式只监听 `127.0.0.1`。局域网模式仅在显式配置监听地址和至少 16 字符访问口令后启动，网页及账号接口都要求认证。
 - `config.json`、`accounts.txt`、`rebind_tasks.txt`、`work/`、导出结果 JSON 含敏感信息，已在 `.gitignore` 中忽略；**不要提交或发给他人**。
 - 代理地址与账号密码不会写入仓库；仓库内只保留脱敏示例文件（`*.example.*`）。
 - 任务列表接口不返回令牌明文；只有主动点击下载/复制/导出时才读取成功结果。
-- 导出中心的授权文件、素材 CSV / TXT 同样含令牌或 2FA 密钥明文；「配置」页签的代理池输入框会显示你填写的代理凭证（仅本机 127.0.0.1 可访问）。
+- 导出中心的授权文件、素材 CSV / TXT 含令牌或 2FA 密钥明文，配置页的代理池输入框会显示代理凭证。局域网部署应使用可信网络，NAS HTTPS 反向代理可保护浏览器到服务器之间的传输。
 - 程序默认不开启公网访问；不要在路由器上做端口转发暴露 8000 端口。
 
 ---

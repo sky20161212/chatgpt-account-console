@@ -4,6 +4,8 @@ import sys
 import tempfile
 import threading
 import unittest
+import weakref
+import gc
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -66,6 +68,48 @@ class PoolTests(unittest.TestCase):
         for value in (True, 0, 33, "2.5", 2.5, None, [], float("inf")):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 validate_parallel(value)
+
+    def test_finished_arguments_are_released_while_worker_is_idle(self):
+        class Payload:
+            pass
+        pool = AdjustableExecutor(1)
+        try:
+            payload = Payload()
+            reference = weakref.ref(payload)
+            future = pool.submit(lambda value: None, payload)
+            future.result(2)
+            with pool._condition:
+                self.assertTrue(pool._condition.wait_for(lambda: pool._active == 0, timeout=2))
+            del payload
+            gc.collect()
+            self.assertIsNone(reference())
+        finally:
+            pool.shutdown()
+
+    def test_cancellation_callback_can_wait_for_shutdown(self):
+        pool = AdjustableExecutor(1)
+        started, release = threading.Event(), threading.Event()
+        pool.submit(lambda: (started.set(), release.wait(3)))
+        self.assertTrue(started.wait(2))
+        future = pool.submit(lambda: None)
+        future.add_done_callback(lambda _: pool.shutdown())
+        shutdown = threading.Thread(target=lambda: pool.shutdown(wait=False, cancel_futures=True), daemon=True)
+        shutdown.start()
+        release.set()
+        shutdown.join(3)
+        self.assertFalse(shutdown.is_alive())
+
+    def test_repeated_shrink_and_submit_does_not_strand_work(self):
+        pool = AdjustableExecutor(8)
+        try:
+            for round_index in range(20):
+                pool.resize(8)
+                futures = [pool.submit(lambda n: n, value) for value in range(24)]
+                pool.resize(1)
+                futures.extend(pool.submit(lambda n: n, value) for value in range(24, 48))
+                self.assertEqual([future.result(3) for future in futures], list(range(48)))
+        finally:
+            pool.shutdown(cancel_futures=True)
 
     def test_all_state_folders_use_configured_data_directory(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(app, "CFG", {"_data_dir": directory}):

@@ -56,8 +56,10 @@ class AdjustableExecutor:
                 with self._condition:
                     while not self._queue or self._active >= self._limit:
                         if self._closed and not self._queue:
+                            self._workers.discard(current)
                             return
                         if len(self._workers) > self._limit:
+                            self._workers.discard(current)
                             return
                         self._condition.wait()
                     future, function, args, kwargs = self._queue.popleft()
@@ -71,6 +73,8 @@ class AdjustableExecutor:
                 else:
                     future.set_result(result)
                 finally:
+                    # Do not keep account input or large results on idle threads.
+                    future = function = args = kwargs = result = None
                     with self._condition:
                         self._active -= 1
                         self._condition.notify_all()
@@ -80,13 +84,18 @@ class AdjustableExecutor:
                 self._condition.notify_all()
 
     def shutdown(self, wait=True, cancel_futures=False):
+        pending = []
         with self._condition:
             self._closed = True
             if cancel_futures:
                 while self._queue:
-                    self._queue.popleft()[0].cancel()
+                    pending.append(self._queue.popleft()[0])
             workers = list(self._workers)
             self._condition.notify_all()
-        if wait:
+        # Future callbacks may re-enter the executor. Never invoke them while
+        # holding its condition, and never join this pool from one of its workers.
+        for future in pending:
+            future.cancel()
+        if wait and threading.current_thread() not in workers:
             for worker in workers:
                 worker.join()

@@ -3,9 +3,9 @@ ChatGPT 账号运维台 · 上手说明
 功能
 · 邮箱换绑（自动接码 / 手动填码，支持重发验证码）
 · 2FA 更换
-· 导出中心（Cockpit 授权 + 多格式导出）
 · 退出所有登录
-· 环境自检、配置
+· 导出中心（Cockpit 授权 + 多格式导出，可复用成功的 2FA 更换结果）
+· 环境自检位于左侧最上面，线程数在配置页调整
 
 首次使用
 Windows 10/11 x64：从 GitHub Releases 下载 windows-x64.zip，完整解压后双击 ChatGPT账号运维台.exe。
@@ -24,6 +24,18 @@ python -m pip install -r requirements.txt
 · 需要查看控制台时可双击 start.bat，它会优先使用包内 Python。
 · macOS / Linux：chmod +x start.sh && ./start.sh
 启动后用浏览器打开 http://127.0.0.1:8000 即可看到界面。
+
+NAS 与开发板后台运行
+从同一个 Release 下载对应架构的 docker-linux-架构.tar.gz、compose.yaml、container.env.example。
+Docker 导入镜像后，将环境模板复制为 .env 并设置至少 16 字符的独立口令，再运行 docker compose up -d。
+同一局域网访问 http://设备IP:8000，默认用户名 admin，密码为自己设置的口令。
+支持 amd64、arm64、armv7、riscv64，具体导入、权限、备份和升级步骤见 docs/deployment.md。
+
+线程数与 2FA 数据复用
+在配置页调整每个任务队列的线程数，范围 1–32，保存后立即生效并保留到下次启动。
+降低线程数时，已运行任务继续完成，排队任务按新上限启动。
+导出中心可点击“复用 2FA 更换结果”，先填入最新成功数据，确认后再批量提交。
+待激活结果不会导入，重启恢复记录没有原密码时需手动补齐。
 
 手动接码
 在「邮箱换绑」页签选「手动填码」并提交，任务变成「待填码」后，
