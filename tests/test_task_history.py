@@ -1,5 +1,6 @@
 """SQLite task history durability, cleanup and concurrency regressions."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -44,7 +45,7 @@ class TaskHistoryTests(unittest.TestCase):
         self.assertEqual(self.store.get("rotate", "first", True)["payload"], b"encrypted-fixture")
         self.assertEqual(self.store.get_summary("rotate", "first"), public)
         self.assertIsNone(self.store.get("rotate", "absent"))
-        with sqlite3.connect(self.store.path) as db:
+        with closing(sqlite3.connect(self.store.path)) as db:
             summary, payload = db.execute("SELECT summary,payload FROM tasks").fetchone()
         self.assertNotIn("encrypted-fixture", summary)
         self.assertNotIn("never-store", summary)

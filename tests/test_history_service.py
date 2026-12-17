@@ -1,5 +1,6 @@
 """History integration uses synthetic tasks and performs no network operations."""
 from concurrent.futures import Future
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -296,7 +297,7 @@ class HistoryServiceTests(unittest.TestCase):
         self.service.close()
         with self.assertRaises(HistoryUnavailable):
             self.make_service()
-        with sqlite3.connect(self.service.root / "task-history.sqlite3") as db:
+        with closing(sqlite3.connect(self.service.root / "task-history.sqlite3")) as db:
             payload = db.execute("SELECT payload FROM tasks WHERE kind='rotate' AND id='encrypted'").fetchone()[0]
         self.assertEqual(payload, b"corrupt-encrypted-fixture")
 
