@@ -18,6 +18,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  containers:
+    uses: ./.github/workflows/docker.yml
+
   build:
     runs-on: windows-latest
     timeout-minutes: 20
@@ -87,7 +90,7 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: build
+    needs: [build, containers]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -100,9 +103,20 @@ jobs:
         with:
           name: windows-portable
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: container-*
+          merge-multiple: true
+          path: dist
+      - name: Include NAS deployment files
+        run: |
+          cp compose.yaml container.env.example dist/
+          cat dist/SHA256-*.txt > dist/DOCKER_SHA256SUMS.txt
       - name: Verify checksums
         working-directory: dist
-        run: sha256sum --check SHA256SUMS.txt
+        run: |
+          sha256sum --check SHA256SUMS.txt
+          sha256sum --check DOCKER_SHA256SUMS.txt
       - name: Create and publish release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -123,7 +137,7 @@ jobs:
           fi
           git fetch origin "refs/tags/$RELEASE_VERSION"
           test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$RELEASE_SHA"
-          gh release create "$RELEASE_VERSION" dist/*.zip dist/SHA256SUMS.txt \
+          gh release create "$RELEASE_VERSION" dist/*.zip dist/*.tar.gz dist/SHA256SUMS.txt dist/DOCKER_SHA256SUMS.txt dist/compose.yaml dist/container.env.example \
             --verify-tag --latest \
             --title "ChatGPT 账号运维台 $RELEASE_VERSION" \
             --notes-file .github/RELEASE_NOTES.md

@@ -4,6 +4,7 @@ accounts.txt
 rebind_tasks.txt
 .env
 .env.*
+data/
 
 # 运行产物
 work/

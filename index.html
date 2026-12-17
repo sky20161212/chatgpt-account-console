@@ -463,7 +463,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
     <div class="logo">GPT</div>
     <div>
       <h1>ChatGPT 账号运维台</h1>
-      <div class="sub">邮箱换绑 · 2FA 更换 · 导出中心 · 退出所有登录 · 环境自检</div>
+      <div class="sub">邮箱换绑 · 2FA 更换 · 退出所有登录 · 导出中心 · 环境自检</div>
     </div>
     <div class="env">
       <span class="pill">最大并行 <b>5</b></span>
@@ -472,20 +472,20 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
   </div>
 
   <div class="tabs">
+    <div class="tab" data-tab="doctor">
+      <span class="ico">🩺</span> 环境自检
+    </div>
     <div class="tab active" data-tab="rebind">
       <span class="ico">📮</span> 邮箱换绑
     </div>
     <div class="tab" data-tab="rotate">
       <span class="ico">🔐</span> 2FA 更换
     </div>
-    <div class="tab" data-tab="cockpit">
-      <span class="ico">📦</span> 导出中心
-    </div>
     <div class="tab" data-tab="logout">
       <span class="ico">🚪</span> 退出所有登录
     </div>
-    <div class="tab" data-tab="doctor">
-      <span class="ico">🩺</span> 环境自检
+    <div class="tab" data-tab="cockpit">
+      <span class="ico">📦</span> 导出中心
     </div>
     <div class="tab" data-tab="config">
       <span class="ico">⚙️</span> 配置
@@ -671,6 +671,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
         <textarea id="cTextarea" placeholder="a@x.com----Pw1!----JBSWY3DPEHPK3PXP&#10;b@x.com----Pw2!----ABCDEFGH234567"></textarea>
       </div>
       <div class="actions">
+        <button class="btn ghost" id="cReuseRotateBtn">复用 2FA 更换结果</button>
         <button class="btn violet" id="cPasteBtn">批量提交</button>
       </div>
       <p class="feedback" id="cPasteFeedback"></p>
@@ -798,7 +799,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
   <div class="panel" id="panel-config">
     <div class="card">
       <h2><span class="ico">⚙️</span>当前配置</h2>
-      <div class="desc">配置来自 config.json，改完后需重启服务生效</div>
+      <div class="desc">在此调整线程数和运行设置，保存后立即生效并写入配置文件</div>
       <div class="config-list" id="configList">
         <div class="empty">加载中...</div>
       </div>
@@ -808,9 +809,14 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
     </div>
 
     <div class="card">
-      <h2><span class="ico">⚙️</span>代理池与防风控设置</h2>
+      <h2><span class="ico">⚙️</span>线程数与运行设置</h2>
       <div class="desc">保存后立即生效并写回 config.json；代理池按任务提交顺序轮询，随机间隔仅在多任务同时排队/运行时生效</div>
       <div class="setting-grid">
+        <div class="field full">
+          <label for="cfgParallel">每个任务队列的最大线程数（1~32）</label>
+          <input id="cfgParallel" type="number" min="1" max="32" step="1" value="5">
+          <small>保存后立即调整。降低线程数会等待已运行任务完成，排队任务按新上限启动。</small>
+        </div>
         <div class="field full">
           <label>代理模式 / 地址（auto / socks5h://… / http://… / direct）</label>
           <input id="cfgProxy" type="text" placeholder="auto" autocomplete="off">
@@ -1483,6 +1489,42 @@ window.copyCockpit = async function(id) {
   } catch (e) { alert('复制失败'); }
 };
 
+$('cReuseRotateBtn').addEventListener('click', async () => {
+  const button = $('cReuseRotateBtn');
+  if ($('cTextarea').value.trim() && !confirm('使用 2FA 更换结果替换当前粘贴内容？')) return;
+  button.disabled = true;
+  try {
+    const response = await fetch('/api/rotate/tasks');
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || '读取 2FA 结果失败');
+    const latest = new Map();
+    [...(data.tasks || [])].sort((a, b) => Number(b.created || 0) - Number(a.created || 0)).forEach(task => {
+      const email = String(task.email || '').toLowerCase();
+      if (email && !latest.has(email)) latest.set(email, task);
+    });
+    const lines = [];
+    let skipped = 0;
+    for (const task of latest.values()) {
+      if (task.status !== 'success') { skipped++; continue; }
+      const { response: result, data: credentials } = await postJSON('/api/task/credentials', { kind: 'rotate', task_id: task.id });
+      if (!result.ok) throw new Error(credentials.error || '读取成功结果失败');
+      const fields = [credentials.email, credentials.password, credentials.new_secret];
+      if (fields.some(value => !value || /[\r\n]|----/.test(String(value)))) { skipped++; continue; }
+      lines.push(fields.join('----'));
+    }
+    if (!lines.length) {
+      feedback('cPasteFeedback', '没有可复用的完整成功记录。待激活结果不能复用；重启恢复记录需补齐原密码。', 'error');
+      return;
+    }
+    $('cTextarea').value = lines.join('\n');
+    feedback('cPasteFeedback', `已填入 ${lines.length} 条更换后的数据${skipped ? `，跳过 ${skipped} 条未成功或缺少密码的记录` : ''}。确认后点击“批量提交”。`, 'success');
+  } catch (error) {
+    feedback('cPasteFeedback', error.message || '复用失败', 'error');
+  } finally {
+    button.disabled = false;
+  }
+});
+
 $('cSubmitBtn').addEventListener('click', async () => {
   const payload = {
     email: $('c_email').value.trim(),
@@ -1606,6 +1648,7 @@ document.querySelectorAll('input[name="mail_mode"]').forEach(r => r.addEventList
 let cfgDirty = false;
 function fillConfigForm(c) {
   if (cfgDirty) return;
+  $('cfgParallel').value = c.max_parallel ?? 5;
   $('cfgProxy').value = c.proxy || 'auto';
   $('cfgProxyPool').value = c.proxy_pool || '';
   $('cfgDelayMin').value = (c.delay_min_seconds ?? 0);
@@ -1613,7 +1656,7 @@ function fillConfigForm(c) {
   $('cfgCircuit').value = (c.circuit_breaker_limit ?? 0);
   $('cfgCodeTtl').value = (c.manual_code_ttl_seconds ?? 1800);
 }
-['cfgProxy', 'cfgProxyPool', 'cfgDelayMin', 'cfgDelayMax', 'cfgCircuit', 'cfgCodeTtl'].forEach(id => {
+['cfgParallel', 'cfgProxy', 'cfgProxyPool', 'cfgDelayMin', 'cfgDelayMax', 'cfgCircuit', 'cfgCodeTtl'].forEach(id => {
   const el = $(id);
   if (el) el.addEventListener('input', () => { cfgDirty = true; });
 });
@@ -1642,9 +1685,12 @@ $('cfgSaveBtn').addEventListener('click', async () => {
   const minV = parseFloat($('cfgDelayMin').value || '0');
   const maxV = parseFloat($('cfgDelayMax').value || '0');
   const cbV = parseInt($('cfgCircuit').value || '0', 10);
+  const parallel = Number($('cfgParallel').value);
+  if (!Number.isInteger(parallel) || parallel < 1 || parallel > 32) { fb.textContent = '线程数必须是 1 到 32 之间的整数'; fb.classList.add('error'); return; }
   if (!(minV >= 0) || !(maxV >= 0)) { fb.textContent = '随机间隔必须是不小于 0 的数字'; fb.classList.add('error'); return; }
   if (maxV < minV) { fb.textContent = '随机间隔最大值不能小于最小值'; fb.classList.add('error'); return; }
   const payload = {
+    max_parallel: parallel,
     proxy: $('cfgProxy').value.trim() || 'auto',
     proxy_pool: $('cfgProxyPool').value,
     delay_min_seconds: minV,

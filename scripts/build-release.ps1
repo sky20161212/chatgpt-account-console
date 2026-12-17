@@ -32,6 +32,8 @@ $appFiles = @(
     'README.md',
     '先看这里.txt',
     'app.py',
+    'lan_access.py',
+    'task_pool.py',
     'index.html',
     'mail_bridge.py',
     'recovery_store.py',

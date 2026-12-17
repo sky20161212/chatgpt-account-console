@@ -1,0 +1,25 @@
+services:
+  console:
+    image: chatgpt-account-console:latest
+    pull_policy: never
+    restart: unless-stopped
+    init: true
+    ports:
+      - "${CONSOLE_BIND_IP:-0.0.0.0}:${CONSOLE_HTTP_PORT:-8000}:8000"
+    environment:
+      CONSOLE_PASSWORD: ${CONSOLE_PASSWORD:?Set a unique password of at least 16 characters in .env}
+      CONSOLE_USERNAME: ${CONSOLE_USERNAME:-admin}
+      CONSOLE_ALLOWED_HOSTS: ${CONSOLE_ALLOWED_HOSTS:-}
+    volumes:
+      - console-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 6m
+
+volumes:
+  console-data:

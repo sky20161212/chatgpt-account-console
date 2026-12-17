@@ -26,13 +26,14 @@ import os
 import random
 import re
 import socket
+import signal
 import subprocess
 import sys
 import threading
 import time
 import uuid
 import zipfile
-from concurrent.futures import ThreadPoolExecutor
+from task_pool import AdjustableExecutor as ThreadPoolExecutor, validate_parallel
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -42,6 +43,12 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import mail_bridge  # 复用已验证的 Outlook 取件/验证码提取逻辑
+from lan_access import AccessPolicy
+
+
+def data_root():
+    """Keep application code immutable while persistent state lives on a volume."""
+    return Path((CFG or {}).get("_data_dir", ROOT))
 
 # ---- 默认配置（可被 config.json 覆盖）----
 DEFAULTS = {
@@ -62,11 +69,11 @@ DEFAULTS = {
 }
 
 
-def _expand_path(value, base=ROOT):
+def _expand_path(value, base=None):
     """展开环境变量/~/相对路径；相对路径以项目根目录为基准。"""
     p = Path(os.path.expandvars(os.path.expanduser(str(value))))
     if not p.is_absolute():
-        p = base / p
+        p = (data_root() if base is None else base) / p
     return str(p.resolve())
 
 
@@ -96,6 +103,7 @@ def load_config(path):
     # 路径可移植：支持相对路径（相对项目根目录）、环境变量、~。
     cfg["_config_path"] = str(p.resolve())
     cfg["port"] = validate_port(cfg.get("port"))
+    cfg["max_parallel"] = validate_parallel(cfg.get("max_parallel", 5))
     return cfg
 
 
@@ -117,6 +125,9 @@ def _py_env(extra=None):
     env["PYTHONUTF8"] = "1"
     if extra:
         env.update(extra)
+    for key in tuple(env):
+        if key.upper() in {"CONSOLE_PASSWORD", "CONSOLE_PASSWORD_FILE"}:
+            del env[key]
     return env
 
 
@@ -599,6 +610,8 @@ def _masked_proxy_for_config():
 def apply_settings(payload, persist=True):
     """更新可热改的运行配置（代理 / 代理池 / 间隔 / 熔断），并按需写回 config.json。"""
     updates = {}
+    if "max_parallel" in payload:
+        updates["max_parallel"] = validate_parallel(payload["max_parallel"])
     if "proxy" in payload:
         raw = str(payload.get("proxy") or "").strip()
         low = raw.lower()
@@ -829,7 +842,7 @@ class RebindManager:
         self.lock = threading.Lock()
         self.executor = ThreadPoolExecutor(max_workers=max_workers)
         self.breaker = RiskBreaker()
-        self.work_dir = ROOT / "work"
+        self.work_dir = data_root() / "work"
         self.work_dir.mkdir(exist_ok=True)
         # 按新邮箱粒度加锁：同一邮箱并发取件互斥，避免 refreshToken 竞态
         self._mail_locks = {}
@@ -1206,7 +1219,7 @@ class RebindManager:
 
     def _accounts_file(self):
         p = Path(CFG.get("mail_accounts_file") or "accounts.txt")
-        return p if p.is_absolute() else ROOT / p
+        return p if p.is_absolute() else data_root() / p
 
     def _persist_refresh_token(self, email, token):
         """把刷新后的 refreshToken 回写到 accounts.txt（若该邮箱在其中）。"""
@@ -1520,7 +1533,7 @@ class RotateManager:
         self.lock = threading.Lock()
         self.executor = ThreadPoolExecutor(max_workers=max_workers)
         self.breaker = RiskBreaker()
-        self.recovery_dir = ROOT / "work" / "2fa-recovery"
+        self.recovery_dir = data_root() / "work" / "2fa-recovery"
         self.recovery_warning = ""
         self._restore_recovery()
 
@@ -1798,7 +1811,7 @@ class LogoutManager:
         self.executor = ThreadPoolExecutor(max_workers=max_workers)
         self.breaker = RiskBreaker()
         self.script = ROOT / "extras" / "gpt2fa" / "logout_all.py"
-        self.work_dir = ROOT / "work" / "logout"
+        self.work_dir = data_root() / "work" / "logout"
         self.work_dir.mkdir(parents=True, exist_ok=True)
 
     def submit(self, payload):
@@ -2138,7 +2151,7 @@ class CockpitManager:
         self.breaker = RiskBreaker()
         out_dir = Path(CFG.get("cockpit_output_dir") or "work/cockpit")
         if not out_dir.is_absolute():
-            out_dir = ROOT / out_dir
+            out_dir = data_root() / out_dir
         self.out_dir = out_dir
         self.out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -2746,6 +2759,7 @@ def build_export_bundle(format_key, token_items, rotate_tasks=None, rebind_tasks
 
 # ---- HTTP Handler ----
 class AppHandler(BaseHTTPRequestHandler):
+    timeout = 15
     manager = None
     rotate_manager = None
     cockpit_manager = None
@@ -2765,25 +2779,67 @@ class AppHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body_bytes)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
         self.end_headers()
         self.wfile.write(body_bytes)
 
     def _read_body(self):
         if hasattr(self, "_body_cache"):
             return self._body_cache
-        length = int(self.headers.get("Content-Length", 0))
+        lengths = self.headers.get_all("Content-Length", ["0"])
+        if (self.headers.get("Transfer-Encoding") is not None or len(lengths) != 1
+                or not re.fullmatch(r"[0-9]+", lengths[0], re.ASCII)):
+            raise ValueError("无效的请求体长度")
+        length = int(lengths[0])
         if not 0 <= length <= 4 * 1024 * 1024:
             raise ValueError("请求体必须小于 4 MiB")
-        self._body_cache = self.rfile.read(length)
+        body = self.rfile.read(length)
+        if len(body) != length:
+            raise ValueError("请求体不完整")
+        self._body_cache = body
         return self._body_cache
 
     def _local_host(self):
-        return self.headers.get("Host", "") in {
-            f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
+        hosts = self.headers.get_all("Host", [])
+        return len(hosts) == 1 and self._access_policy().allows_host(hosts[0], self.server.server_port)
+
+    def _access_policy(self):
+        return getattr(self.server, "access_policy", AccessPolicy())
+
+    def _allow_request(self):
+        policy = self._access_policy()
+        if not self._local_host():
+            self._reject(403, "请求主机不在允许列表中")
+            return False
+        if not policy.allows_origin(self.headers):
+            self._reject(403, "请求来源不是当前运维台")
+            return False
+        credentials = self.headers.get_all("Authorization", [])
+        if len(credentials) > 1 or not policy.authorize(next(iter(credentials), None)):
+            body = b'{"error":"Authentication required"}'
+            self.close_connection = True
+            self.send_response(401)
+            self.send_header("Connection", "close")
+            self.send_header("WWW-Authenticate", 'Basic realm="Account Console", charset="UTF-8"')
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return False
+        return True
+
+    def _reject(self, status, reason):
+        self.close_connection = True
+        self._json(status, {"error": reason})
 
     def do_GET(self):
-        if not self._local_host():
-            self._json(403, {"error": "请求主机不是当前本机运维台"})
+        if self.path == "/healthz" and self._local_host():
+            self._json(200, {"status": "ok"})
+            return
+        if not self._allow_request():
             return
         parsed = urlparse(self.path)
         path = parsed.path
@@ -2870,23 +2926,15 @@ class AppHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
-        # Consume bounded bodies even for rejected requests so Windows does not
-        # reset the connection while the browser is still sending its body.
+        if not self._allow_request():
+            return
+        if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
+            self._reject(415, "请求必须使用 application/json")
+            return
         try:
             self._read_body()
         except (ValueError, OSError):
-            self._json(400, {"error": "请求体长度无效或读取失败"})
-            return
-
-        # Browser writes must originate from this local application.
-        authority = self.headers.get("Host", "")
-        allowed = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
-        origin = self.headers.get("Origin")
-        if authority not in allowed or (origin and origin != "http://" + authority):
-            self._json(403, {"error": "请求来源不是当前本机运维台"})
-            return
-        if self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
-            self._json(415, {"error": "请求必须使用 application/json"})
+            self._reject(400, "请求体长度无效或读取失败")
             return
 
         if path == "/api/task/credentials":
@@ -2926,6 +2974,10 @@ class AppHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._json(400, {"error": str(exc)})
                 return
+            if "max_parallel" in updates:
+                for manager in (self.manager, self.rotate_manager, self.cockpit_manager, self.logout_manager):
+                    if manager is not None:
+                        manager.executor.resize(updates["max_parallel"])
             proxy_url, proxy_source = resolve_proxy(force=True)
             self._json(200, {
                 "ok": True, "saved": saved, "updated": updates,
@@ -3220,15 +3272,23 @@ class RuntimeDirectoryLock:
 
 
 def main():
-    ap = argparse.ArgumentParser(description="ChatGPT 账号运维本地网站")
-    ap.add_argument("--config", type=str, default=str(ROOT / "config.json"))
+    ap = argparse.ArgumentParser(description="ChatGPT 账号运维网站（本机 / 认证局域网）")
+    ap.add_argument("--config", type=str, default=None)
     ap.add_argument("--port", type=int, default=None)
+    ap.add_argument("--host", default=os.environ.get("CONSOLE_HOST", "127.0.0.1"))
+    ap.add_argument("--data-dir", default=os.environ.get("CONSOLE_DATA_DIR", str(ROOT)))
     args = ap.parse_args()
 
+    # Validate access before opening a listener or reading account state.
+    access = AccessPolicy.from_env(args.host)
+    storage = Path(args.data_dir).expanduser().resolve()
+    storage.mkdir(parents=True, exist_ok=True)
     global CFG
-    CFG = load_config(args.config)
-    if args.port is not None:
-        CFG["port"] = validate_port(args.port)
+    CFG = load_config(args.config or storage / "config.json")
+    CFG["_data_dir"] = str(storage)
+    port_override = args.port if args.port is not None else os.environ.get("CONSOLE_PORT")
+    if port_override is not None:
+        CFG["port"] = validate_port(port_override)
 
     # 取件 API 地址也走配置，便于迁移
     mail_base = str(CFG.get("mail_server") or "https://mail.leadbee.cn").rstrip("/")
@@ -3238,8 +3298,15 @@ def main():
 
     port = int(CFG.get("port", 8000))
     # Acquire the directory and bind the port before reading or cleaning state.
-    with RuntimeDirectoryLock(ROOT / "work"):
-        with ThreadingHTTPServer(("127.0.0.1", port), AppHandler) as server:
+    with RuntimeDirectoryLock(storage / "work"):
+        config_path = Path(CFG["_config_path"])
+        if not config_path.exists():
+            config_path.write_text(json.dumps({k: v for k, v in CFG.items() if not k.startswith("_")},
+                                             ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        with ThreadingHTTPServer((access.host, port), AppHandler) as server:
+            server.access_policy = access
+            old_term = signal.getsignal(signal.SIGTERM)
+            signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=server.shutdown, daemon=True).start())
             managers = []
             try:
                 for cls in (RebindManager, RotateManager, CockpitManager, LogoutManager):
@@ -3247,7 +3314,9 @@ def main():
                 (AppHandler.manager, AppHandler.rotate_manager,
                  AppHandler.cockpit_manager, AppHandler.logout_manager) = managers
                 server.daemon_threads = True
-                print(f"[i] ChatGPT 账号运维网站已启动: http://127.0.0.1:{port}")
+                print(f"[i] ChatGPT 账号运维网站已启动: http://{access.host}:{port}")
+                if not access.local:
+                    print("[i] 局域网认证已开启；请使用服务器的局域网 IP 访问")
                 print(f"[i] 最大并行: {max_parallel}，超出自动排队")
                 print(f"[i] 代理: {proxy_label()}")
                 print(f"[i] 协议引擎: 纯 Python（无需 Node.js）")
@@ -3256,6 +3325,7 @@ def main():
             except KeyboardInterrupt:
                 print("\n[i] 已停止")
             finally:
+                signal.signal(signal.SIGTERM, old_term)
                 for manager in managers:
                     manager.executor.shutdown(wait=True, cancel_futures=True)
 

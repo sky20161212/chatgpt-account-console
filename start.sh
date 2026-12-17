@@ -12,4 +12,4 @@ else
 fi
 
 echo "[i] 启动后请用浏览器打开下方显示的本地网址。"
-exec "$PY" -u app.py --config config.json
+exec "$PY" -u app.py "$@"

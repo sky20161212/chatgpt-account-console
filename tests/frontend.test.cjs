@@ -54,6 +54,39 @@ function deferred() {
   return { promise, resolve };
 }
 
+test('navigation order and editable concurrency live in configuration', async t => {
+  const { page, requests } = await open(t, {
+    '/api/config': () => ({ data: { max_parallel: 5, proxy: 'direct' } }),
+    '/api/settings': body => ({ data: { saved: true, updated: body } }),
+  });
+  assert.deepEqual(await page.locator('.tabs .tab').evaluateAll(tabs => tabs.map(tab => tab.dataset.tab)),
+    ['doctor', 'rebind', 'rotate', 'logout', 'cockpit', 'config']);
+  await page.locator('.tab[data-tab="config"]').click();
+  await page.locator('#cfgParallel').fill('3');
+  await page.locator('#cfgSaveBtn').click();
+  await until(page, '#cfgFeedback', '设置已保存');
+  assert.equal(requests.find(request => request.path === '/api/settings').body.max_parallel, 3);
+});
+
+test('reuse 2FA results fills export draft with latest successful key without submitting', async t => {
+  const { page, requests } = await open(t, {
+    '/api/rotate/tasks': () => ({ data: { tasks: [
+      { id: 'old', email: 'one@example.test', status: 'success', created: 1 },
+      { id: 'new', email: 'one@example.test', status: 'success', created: 2 },
+      { id: 'pending', email: 'two@example.test', status: 'pending_activation', created: 3 },
+      { id: 'restored', email: 'three@example.test', status: 'success', created: 4 },
+    ] } }),
+    '/api/task/credentials': body => ({ data: { email: body.task_id === 'new' ? 'one@example.test' : 'three@example.test',
+      password: body.task_id === 'new' ? 'fixture-password' : '', new_secret: 'NEW-FIXTURE-KEY' } }),
+  });
+  await page.locator('.tab[data-tab="cockpit"]').click();
+  await page.locator('#cReuseRotateBtn').click();
+  await until(page, '#cPasteFeedback', '已填入 1 条');
+  assert.equal(await page.locator('#cTextarea').inputValue(), 'one@example.test----fixture-password----NEW-FIXTURE-KEY');
+  assert.deepEqual(requests.filter(request => request.path === '/api/task/credentials').map(request => request.body.task_id).sort(), ['new', 'restored']);
+  assert.equal(requests.some(request => request.path === '/api/cockpit/submit' || request.path === '/api/cockpit/submit_batch'), false);
+});
+
 test('TXT preview shows original line numbers and sends explicit reception modes', async t => {
   const { page, requests } = await open(t, {
     '/api/submit_batch': ({ tasks }) => ({ data: { count: tasks.length } }),
