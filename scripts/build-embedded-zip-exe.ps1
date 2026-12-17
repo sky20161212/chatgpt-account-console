@@ -1,5 +1,6 @@
 # Build an offline .NET Framework x64 GUI bootstrapper with a verified ZIP resource.
 # Example: ./build-embedded-zip-exe.ps1 -Source launcher.cs -Archive app.zip -ExpectedSha256 <hash> -Output app.exe
+# -IconPath optionally embeds the specified Windows ICO as the executable icon.
 # -InstallTo vendors this reusable tool into a repository without compiling anything.
 [CmdletBinding(DefaultParameterSetName = 'Build')]
 param(
@@ -7,6 +8,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Build')][string]$Archive,
     [Parameter(Mandatory, ParameterSetName = 'Build')][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$ExpectedSha256,
     [Parameter(Mandatory, ParameterSetName = 'Build')][string]$Output,
+    [Parameter(ParameterSetName = 'Build')][ValidateNotNullOrEmpty()][string]$IconPath,
     [Parameter(Mandatory, ParameterSetName = 'Install')][string]$InstallTo
 )
 $ErrorActionPreference = 'Stop'
@@ -20,6 +22,12 @@ if ($PSCmdlet.ParameterSetName -eq 'Install') {
     return
 }
 if ($env:OS -ne 'Windows_NT') { throw 'The embedded ZIP executable must be built on Windows.' }
+$iconArgument = $null
+if ($PSBoundParameters.ContainsKey('IconPath')) {
+    if (-not (Test-Path -LiteralPath $IconPath -PathType Leaf)) { throw "Application icon not found: $IconPath" }
+    $iconFile = (Resolve-Path -LiteralPath $IconPath).ProviderPath
+    $iconArgument = "/win32icon:$iconFile"
+}
 $sourcePath = (Resolve-Path -LiteralPath $Source).ProviderPath
 $archivePath = (Resolve-Path -LiteralPath $Archive).ProviderPath
 $outputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Output)
@@ -46,6 +54,7 @@ try {
         '/r:System.IO.Compression.FileSystem.dll', '/r:System.Security.dll',
         "/resource:$archivePath,portable.zip", "/out:$stagedExe", $sourcePath, $identity
     )
+    if ($iconArgument) { $arguments += $iconArgument }
     & $compiler @arguments
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $stagedExe -PathType Leaf)) {
         throw "Embedded ZIP executable compilation failed: $LASTEXITCODE"

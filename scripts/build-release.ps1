@@ -39,6 +39,7 @@ $appFiles = @(
     'task_history.py',
     'history_service.py',
     'index.html',
+    'assets/app.svg',
     'mail_bridge.py',
     'recovery_store.py',
     'requirements.txt',
@@ -60,7 +61,8 @@ $appFiles = @(
     'extras/gpt2fa/sentinel.py',
     'extras/gpt2fa/totp.py'
 )
-$sourceFiles = $appFiles + @('launcher/ConsoleLauncher.cs', 'launcher/build.ps1')
+$iconRelativePath = 'assets/app.ico'
+$sourceFiles = $appFiles + @($iconRelativePath, 'launcher/ConsoleLauncher.cs', 'launcher/build.ps1')
 $commit = & git -C $repoPath rev-parse --verify HEAD
 if ($LASTEXITCODE -ne 0 -or $commit -notmatch '^[a-f0-9]{40}$') {
     throw 'Cannot resolve the source commit.'
@@ -99,7 +101,7 @@ try {
     }
 
     $launcherRoot = Join-Path $sourceRoot 'launcher'
-    & (Join-Path $launcherRoot 'build.ps1')
+    & (Join-Path $launcherRoot 'build.ps1') -IconPath (Join-Path $sourceRoot $iconRelativePath)
     $launcher = Join-Path $launcherRoot 'ChatGPT-Console-Launcher.exe'
     Copy-Item -LiteralPath $launcher -Destination (Join-Path $packageRoot 'ChatGPT账号运维台.exe')
 

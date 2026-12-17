@@ -113,6 +113,24 @@ class CredentialHttpTests(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertNotIn("SYNTHETIC-NEW-KEY", json.dumps(payload))
 
+    def test_brand_icon_has_svg_type_and_preserves_host_protection(self):
+        icon = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"/>'
+        assets = app.ROOT / "assets"
+        assets.mkdir()
+        (assets / "app.svg").write_bytes(icon)
+        client = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        try:
+            client.request("GET", "/assets/app.svg")
+            response = client.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader("Content-Type"), "image/svg+xml; charset=utf-8")
+            self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff")
+            self.assertEqual(response.read(), icon)
+        finally:
+            client.close()
+        self.assertEqual(self.request("/assets/app.svg", headers={"Host": "external.invalid"})[0], 403)
+        self.assertEqual(self.request("/assets/../config.json")[0], 404)
+
 
 if __name__ == "__main__":
     unittest.main()

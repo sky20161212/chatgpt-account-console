@@ -20,6 +20,7 @@ RUN python -m pip install --no-cache-dir --no-index --find-links=/wheels /wheels
 WORKDIR /app
 COPY app.py lan_access.py task_pool.py config_store.py task_history.py history_service.py mail_bridge.py recovery_store.py index.html config.example.json requirements.txt LICENSE ./
 COPY extras/ ./extras/
+COPY assets/app.svg ./assets/app.svg
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1 \
     CONSOLE_HOST=0.0.0.0 CONSOLE_PORT=8000 CONSOLE_DATA_DIR=/data
 USER 1000:1000

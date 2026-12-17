@@ -2916,9 +2916,9 @@ class AppHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _html(self, body_bytes):
+    def _html(self, body_bytes, content_type="text/html; charset=utf-8"):
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body_bytes)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -3094,6 +3094,12 @@ class AppHandler(BaseHTTPRequestHandler):
         path = parsed.path
         if path in ("/", "/index.html"):
             self._html((ROOT / "index.html").read_bytes())
+            return
+        if path == "/assets/app.svg":
+            try:
+                self._html((ROOT / "assets" / "app.svg").read_bytes(), "image/svg+xml; charset=utf-8")
+            except FileNotFoundError:
+                self._json(404, {"error": "应用图标文件缺失"})
             return
         if path == "/api/tasks":
             self._task_page("rebind", self.manager, parsed.query)

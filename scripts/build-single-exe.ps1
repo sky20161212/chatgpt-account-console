@@ -31,7 +31,8 @@ foreach ($path in @($output, $singleManifest)) {
 }
 $source = Join-Path $repoPath 'launcher/SingleFileLauncher.cs'
 $builder = Join-Path $repoPath 'scripts/build-embedded-zip-exe.ps1'
-& $builder -Source $source -Archive $archivePath -ExpectedSha256 $hash -Output $output
+$applicationIcon = Join-Path $repoPath 'assets/app.ico'
+& $builder -Source $source -Archive $archivePath -ExpectedSha256 $hash -Output $output -IconPath $applicationIcon
 $exeHash = (Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash.ToLowerInvariant()
 [IO.File]::WriteAllText($singleManifest, "$exeHash  $exeName" + [char]10, [Text.UTF8Encoding]::new($false))
 Write-Output "Built single-file release $exeName (portable ZIP SHA-256 $hash)"

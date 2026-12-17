@@ -5,6 +5,7 @@
 **支持 Windows 本机与 NAS 局域网部署的 ChatGPT 账号网页运维台，提供环境自检、邮箱换绑、2FA 更换、实时验证码、退出登录和多格式导出。**
 
 [![License](https://img.shields.io/badge/license-MIT-3b82f6?style=flat-square)](LICENSE)
+[![GitHub 云端构建](https://github.com/sky20161212/chatgpt-account-console/actions/workflows/release.yml/badge.svg)](https://github.com/sky20161212/chatgpt-account-console/actions/workflows/release.yml)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)](#环境要求)
 [![ZeroNode](https://img.shields.io/badge/runtime-纯%20Python%20·%20无需%20Node-16a34a?style=flat-square)](#环境要求)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-0ea5e9?style=flat-square)](#环境要求)
@@ -41,6 +42,8 @@
 ## Windows 单 EXE 使用与数据
 
 Release 同时提供独立 EXE、绿色 ZIP 和 NAS Docker 镜像，均由 GitHub Actions 构建。独立 EXE 已内置与 ZIP 相同的运行环境，首次运行无需联网下载组件。程序文件按包的 SHA256 展开到 `%LOCALAPPDATA%\ChatGPTAccountConsole\versions\`，每次运行核验缓存完整性。
+
+独立 EXE、绿色版启动器和托盘使用与网页一致的应用图标。图标资源包含 16、24、32、48、64、128、256 像素版本，构建时嵌入 EXE，无需另带 ICO 文件。浏览器页签也使用同一图形。云端发布会核对两种 Windows 成品的真实图标资源。
 
 单 EXE 默认配置与数据固定保存在 `%LOCALAPPDATA%\ChatGPTAccountConsole\data`，包含 `config.json` 和 `work/`。替换 EXE 文件或改变文件名后仍使用同一份数据。ZIP 绿色版默认继续把配置与数据放在解压目录。
 

@@ -318,59 +318,16 @@ internal static class ConsoleLauncher
                     } while (wait.ElapsedMilliseconds < 8000);
                     throw new InvalidOperationException("运维台服务 " + Address + " 尚未就绪，请稍后重试，或查看 work\\launcher.log。");
                 }
-                EnsureReady();
-                if (background) return 0;
-
-                // 托盘驻留：关闭托盘图标即停止本次启动的本地服务。
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
-                var icon = new NotifyIcon();
-                icon.Icon = SystemIcons.Application;
-                icon.Text = Title;
-                icon.Visible = true;
-
-                var menu = new ContextMenuStrip();
-                var openItem = new ToolStripMenuItem("打开运维台");
-                openItem.Font = new Font(openItem.Font, FontStyle.Bold);
-                openItem.Click += delegate { OpenBrowser(); };
-                var logItem = new ToolStripMenuItem("查看日志");
-                logItem.Click += delegate { OpenLog(); };
-                var exitItem = new ToolStripMenuItem("退出运维台（停止服务）");
-                exitItem.Click += delegate
+                using (var trayIcon = background ? null : Icon.ExtractAssociatedIcon(Application.ExecutablePath))
                 {
-                    var answer = MessageBox.Show("退出后本地服务将停止，正在运行的任务会被中断。确定退出？",
-                        Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-                    if (answer == DialogResult.Yes) ExitApp(icon, menu);
-                };
-                menu.Items.Add(openItem);
-                menu.Items.Add(logItem);
-                menu.Items.Add(new ToolStripSeparator());
-                menu.Items.Add(exitItem);
-                icon.ContextMenuStrip = menu;
-                icon.DoubleClick += delegate { OpenBrowser(); };
+                    if (!background && trayIcon == null)
+                        throw new InvalidOperationException("无法从启动器读取托盘图标。");
+                    EnsureReady();
+                    if (background) return 0;
 
-                var timer = new System.Windows.Forms.Timer();
-                timer.Interval = 1000;
-                timer.Tick += delegate
-                {
-                    if (server == null) return;
-                    bool exited;
-                    try { exited = server.HasExited; } catch { exited = false; }
-                    if (!exited) return;
-                    timer.Stop();
-                    Log("[exit] 服务进程已退出，代码 " + server.ExitCode);
-                    icon.ShowBalloonTip(3000, Title, "本地服务已退出。", ToolTipIcon.Warning);
-                    ExitApp(icon, menu);
-                };
-                timer.Start();
-                icon.ShowBalloonTip(1500, Title, "运维台已在后台运行，右键托盘图标可退出。", ToolTipIcon.Info);
-                OpenBrowser();
-                Application.Run();
-                timer.Dispose();
-                icon.Visible = false;
-                icon.Dispose();
-                menu.Dispose();
-                KillTree(server);
+                    try { RunTray(trayIcon); }
+                    finally { KillTree(server); }
+                }
             }
             return 0;
         }
@@ -383,7 +340,58 @@ internal static class ConsoleLauncher
         }
     }
 
-    private static void ExitApp(NotifyIcon icon, ContextMenuStrip menu)
+    private static void RunTray(Icon trayIcon)
+    {
+        // 托盘驻留：关闭托盘图标即停止本次启动的本地服务。
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        using (var menu = new ContextMenuStrip())
+        using (var icon = new NotifyIcon())
+        using (var timer = new System.Windows.Forms.Timer())
+        {
+            icon.Icon = trayIcon;
+            icon.Text = Title;
+
+            var openItem = new ToolStripMenuItem("打开运维台");
+            openItem.Font = new Font(openItem.Font, FontStyle.Bold);
+            openItem.Click += delegate { OpenBrowser(); };
+            var logItem = new ToolStripMenuItem("查看日志");
+            logItem.Click += delegate { OpenLog(); };
+            var exitItem = new ToolStripMenuItem("退出运维台（停止服务）");
+            exitItem.Click += delegate
+            {
+                var answer = MessageBox.Show("退出后本地服务将停止，正在运行的任务会被中断。确定退出？",
+                    Title, MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (answer == DialogResult.Yes) ExitApp(icon);
+            };
+            menu.Items.Add(openItem);
+            menu.Items.Add(logItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(exitItem);
+            icon.ContextMenuStrip = menu;
+            icon.DoubleClick += delegate { OpenBrowser(); };
+
+            timer.Interval = 1000;
+            timer.Tick += delegate
+            {
+                if (server == null) return;
+                bool exited;
+                try { exited = server.HasExited; } catch { exited = false; }
+                if (!exited) return;
+                timer.Stop();
+                Log("[exit] 服务进程已退出，代码 " + server.ExitCode);
+                icon.ShowBalloonTip(3000, Title, "本地服务已退出。", ToolTipIcon.Warning);
+                ExitApp(icon);
+            };
+            timer.Start();
+            icon.Visible = true;
+            icon.ShowBalloonTip(1500, Title, "运维台已在后台运行，右键托盘图标可退出。", ToolTipIcon.Info);
+            OpenBrowser();
+            Application.Run();
+        }
+    }
+
+    private static void ExitApp(NotifyIcon icon)
     {
         icon.Visible = false;
         KillTree(server);

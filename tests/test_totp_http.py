@@ -72,7 +72,7 @@ class TOTPHTTPTests(unittest.TestCase):
         with patch.object(app, "time", SimpleNamespace(time=lambda: at)):
             client = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
             try:
-                client.request(method, "/api/totp", body, request_headers)
+                client.request(method, "/api/totp", None if method == "GET" else body, request_headers)
                 response = client.getresponse()
                 return response.status, dict(response.getheaders()), json.loads(response.read())
             finally:

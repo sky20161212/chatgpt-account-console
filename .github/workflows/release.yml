@@ -84,6 +84,16 @@ jobs:
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: ./scripts/build-single-exe.ps1 -Version $env:RELEASE_VERSION -Archive "dist/chatgpt-account-console-$env:RELEASE_VERSION-windows-x64.zip" -OutputDir dist
+      - name: Verify embedded Windows icons in both artifacts
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: >-
+          python -X utf8 scripts/verify-windows-icons.py --icon assets/app.ico
+          --expected-sizes 16 24 32 48 64 128 256
+          --exe "dist/chatgpt-account-console-$env:RELEASE_VERSION-windows-x64.exe"
+          --archive "dist/chatgpt-account-console-$env:RELEASE_VERSION-windows-x64.zip"
+          --entry-point "ChatGPT账号运维台.exe"
       - name: Verify single EXE independent startup and persistent data
         timeout-minutes: 5
         shell: pwsh

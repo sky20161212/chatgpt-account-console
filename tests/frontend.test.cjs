@@ -31,6 +31,7 @@ async function open(t, handlers = {}) {
     const path = url.pathname;
     assert.equal(new URL(request.url()).origin, origin);
     if (path === '/') return route.fulfill({ contentType: 'text/html;charset=utf-8', body: html });
+    if (path === '/assets/app.svg') return route.fulfill({ contentType: 'image/svg+xml', body: readFileSync(join(__dirname, '..', 'assets', 'app.svg')) });
     const body = request.postDataJSON();
     const query = Object.fromEntries(url.searchParams);
     requests.push({ path, method: request.method(), body, query });
