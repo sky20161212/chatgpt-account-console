@@ -84,7 +84,9 @@ internal static class SingleFileLauncher
                             else
                             {
                                 if (File.Exists(destination)) throw new IOException("版本缓存位置被文件占用。");
-                                string stage = Path.Combine(versions, "." + PayloadIdentity.Sha256 + ".staging-" + Guid.NewGuid().ToString("N"));
+                                // Keep extraction paths below .NET Framework's classic MAX_PATH limit.
+                                // The mutex already identifies the payload; the staging name only needs uniqueness.
+                                string stage = Path.Combine(versions, ".staging-" + Guid.NewGuid().ToString("N"));
                                 Directory.CreateDirectory(stage);
                                 // A failed staging directory is preserved for inspection; never delete user state or older versions.
                                 Extract(stage, members);

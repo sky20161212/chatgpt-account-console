@@ -22,9 +22,15 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def run(command, cwd, *, env=None, timeout=90):
-    result = subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            timeout=timeout, creationflags=NO_WINDOW)
+    with tempfile.TemporaryFile(mode="w+b") as errors:
+        result = subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=errors,
+                                timeout=timeout, creationflags=NO_WINDOW)
+        if result.returncode:
+            errors.seek(0)
+            details = errors.read().decode("utf-8", errors="replace")
+            if details.strip():
+                print("Executable diagnostic: " + details[-2000:], flush=True)
     return result.returncode
 
 
