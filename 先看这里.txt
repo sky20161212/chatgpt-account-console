@@ -8,6 +8,9 @@ ChatGPT 账号运维台 · 上手说明
 · 环境自检位于左侧最上面，线程数在配置页调整
 
 首次使用
+Windows 单 EXE：从 Releases 下载名称以 windows-x64.exe 结尾的独立文件，直接双击。
+内置运行环境，首次启动自动展开，无需另带程序目录，也不需要联网下载依赖。
+单 EXE 默认数据位置为 %LOCALAPPDATA%\ChatGPTAccountConsole\data，升级替换 EXE 后继续保留。
 Windows 10/11 x64：从 GitHub Releases 下载 windows-x64.zip，完整解压后双击 ChatGPT账号运维台.exe。
 绿色版已自带 runtime/python 和全部依赖，无需另外安装，也无需执行 pip 命令。
 无需 Node.js、npm、Electron 或管理员权限。
@@ -58,3 +61,5 @@ rebind_tasks.example.txt → 复制为 rebind_tasks.txt 填写旧账号
 清理历史须先预览和确认，只移除已完成记录，保护活动及待确认任务。
 历史不保存密码；已有加密结果可继续查看或导出。备份请保留整个 work/history/，含隐藏密钥。
 提交账号后的提示在网页中心显示，成功提示自动淡出，失败提示可手动关闭。
+导入预览与确认窗口也在页面中央显示，长名单可在窗口内部滚动。
+ZIP 用户切换到单 EXE 前请先退出旧服务，复用原数据可加 --data-dir "原程序目录"。

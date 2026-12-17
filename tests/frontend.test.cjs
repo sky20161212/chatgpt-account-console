@@ -50,6 +50,18 @@ function upload(page, id, text) {
 function until(page, selector, value) {
   return page.waitForFunction(([selector, value]) => document.querySelector(selector)?.textContent.includes(value), [selector, value]);
 }
+async function assertCenteredPreview(page) {
+  const dialog = page.locator('#batchDialog');
+  await dialog.waitFor({ state: 'visible' });
+  const { x, y, width, height } = await dialog.boundingBox();
+  const viewport = page.viewportSize();
+  assert.ok(x >= 0 && x + width <= viewport.width && y >= 0 && y + height <= viewport.height,
+    'preview fits inside the viewport');
+  assert.ok(Math.abs(x + width / 2 - viewport.width / 2) <= 1,
+    `preview center x is ${x + width / 2}, expected ${viewport.width / 2}`);
+  assert.ok(Math.abs(y + height / 2 - viewport.height / 2) <= 1,
+    `preview center y is ${y + height / 2}, expected ${viewport.height / 2}`);
+}
 function deferred() {
   let resolve;
   const promise = new Promise(done => { resolve = done; });
@@ -190,6 +202,60 @@ test('TXT preview shows original line numbers and sends explicit reception modes
   assert.equal(await page.locator('#clientField').isVisible(), true);
 });
 
+for (const viewport of [{ width: 1440, height: 960 }, { width: 390, height: 844 }]) {
+  test(`TXT and paired previews are centered at ${viewport.width}x${viewport.height}`, async t => {
+    const { page, requests } = await open(t);
+    await page.setViewportSize(viewport);
+    const old = 'old@example.test----demo----ABCD';
+    for (const [tab, prefix] of [['rebind', ''], ['rotate', 'r'], ['logout', 'l'], ['cockpit', 'c']]) {
+      await page.locator(`.tab[data-tab="${tab}"]`).click();
+      const file = prefix ? prefix + 'FileInput' : 'fileInput';
+      const retry = prefix ? prefix + 'FilePreviewBtn' : 'filePreviewBtn';
+      await upload(page, file, prefix ? old : old + '----new@example.test');
+      await assertCenteredPreview(page);
+      assert.equal(await page.locator('#batchDialog :focus').getAttribute('value'), 'cancel');
+      await page.keyboard.press('Escape');
+      await page.locator('#batchDialog').waitFor({ state: 'hidden' });
+      await page.locator('#' + retry).click();
+      await assertCenteredPreview(page);
+      await page.getByRole('button', { name: '返回', exact: true }).click();
+    }
+    await page.locator('.tab[data-tab="rebind"]').click();
+    await upload(page, 'oldFile', old);
+    await upload(page, 'newFile', 'new@example.test----demo----client----refresh');
+    await page.locator('#pairedBtn').click();
+    await assertCenteredPreview(page);
+    await page.keyboard.press('Escape');
+    assert.equal(requests.some(request => request.method === 'POST'), false);
+  });
+
+  test(`a 1000-row import keeps both actions visible at ${viewport.width}x${viewport.height}`, async t => {
+    const { page, requests } = await open(t);
+    await page.setViewportSize(viewport);
+    await page.locator('.tab[data-tab="logout"]').click();
+    const entries = Array.from({ length: 1000 }, (_, i) => `account${i + 1}@example.test----demo----ABCD`);
+    await upload(page, 'lFileInput', entries.join('\n'));
+    await assertCenteredPreview(page);
+    const list = page.locator('#batchRows');
+    assert.equal(await list.locator('li').count(), entries.length);
+    const scrollTop = await list.evaluate(el => {
+      el.scrollTop = el.scrollHeight;
+      return el.scrollTop;
+    });
+    assert.ok(scrollTop > 0, 'the preview list scrolls independently');
+    assert.ok(await list.evaluate(el => el.scrollWidth === el.clientWidth), 'the list fits its available width');
+    const actions = page.locator('#batchDialog .actions button');
+    for (const button of await actions.all()) {
+      assert.ok(await button.evaluate(el => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      }), 'the action stays visible after scrolling the preview');
+    }
+    await page.keyboard.press('Escape');
+    assert.equal(requests.some(request => request.method === 'POST'), false);
+  });
+}
+
 test('paired files are matched by physical line number and stop on a shifted row', async t => {
   const { page, requests } = await open(t, {
     '/api/submit_paired': ({ old_lines }) => ({ data: { count: old_lines.length } }),
@@ -202,6 +268,7 @@ test('paired files are matched by physical line number and stop on a shifted row
   await page.locator('#pairedBtn').click();
   await until(page, '#batchRows', '第 1 行 · 旧账号文件缺少同一行的记录');
   await until(page, '#batchRows', '第 3 行 · 新邮箱文件缺少同一行的记录');
+  await assertCenteredPreview(page);
   assert.equal(await page.locator('#batchConfirm').isVisible(), false);
   assert.equal(requests.filter(r => r.method === 'POST').length, 0);
   await page.getByRole('button', { name: '返回', exact: true }).click();

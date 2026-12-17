@@ -22,6 +22,7 @@
 > ### 🚀 小白两步上手
 >
 > - **方式 A · Windows 绿色版**：从 [Releases](https://github.com/sky20161212/chatgpt-account-console/releases/latest) 下载 `windows-x64.zip`，完整解压后双击 **`ChatGPT账号运维台.exe`**。内置 Python 和依赖，无需安装环境；无黑窗口，托盘驻留，自动打开 `http://127.0.0.1:8000`，右键托盘图标可退出。
+> - **Windows 单 EXE**：下载名称以 `windows-x64.exe` 结尾的独立文件，直接双击即可。运行环境已内置，首次启动会展开到当前用户的本地应用目录，无需安装 Python 或另带程序文件夹。
 > - **方式 B · 命令行启动**：装好依赖后执行 `python app.py --config config.json`（Windows 也可双击 `start.bat`），浏览器打开 **http://127.0.0.1:8000**。
 > - **方式 C · NAS / 树莓派 / RISC-V**：从 Releases 下载对应架构的 Docker 镜像包，导入后使用附带的 `compose.yaml` 后台运行。同一局域网通过 `http://设备IP:8000` 访问，首次访问需输入控制台口令。详见 [部署说明](docs/deployment.md)。
 
@@ -36,6 +37,22 @@
 每个队列内存最多保留最近 100 条已完成记录，较早记录从磁盘分页读取。清理前先预览并确认，仅删除预览中的成功、失败和已取消历史，保护运行中、待填码、待激活和待确认任务。默认不按时间自动删除，也不删除已导出的文件或独立恢复备份。提交账号后的提示在网页中心显示，成功提示自动淡出，失败提示可手动关闭。
 
 历史摘要包含邮箱、状态和时间，必要结果加密保存，密码和旧登录密钥不写入历史。归档记录可以查看或导出已有结果，但不能使用未保存的密码自动重试。请备份整个 `work/history/`，Linux 须包含 `keys/.recovery-key`。详细迁移与备份要求见 [部署说明](docs/deployment.md)。
+
+## Windows 单 EXE 使用与数据
+
+Release 同时提供独立 EXE、绿色 ZIP 和 NAS Docker 镜像，均由 GitHub Actions 构建。独立 EXE 已内置与 ZIP 相同的运行环境，首次运行无需联网下载组件。程序文件按包的 SHA256 展开到 `%LOCALAPPDATA%\ChatGPTAccountConsole\versions\`，每次运行核验缓存完整性。
+
+单 EXE 默认配置与数据固定保存在 `%LOCALAPPDATA%\ChatGPTAccountConsole\data`，包含 `config.json` 和 `work/`。替换 EXE 文件或改变文件名后仍使用同一份数据。ZIP 绿色版默认继续把配置与数据放在解压目录。
+
+从 ZIP 切换到单 EXE，可退出原服务后用以下方式复用原数据目录，或在停止服务时把原配置、账号文件和完整 `work/` 复制到默认数据目录。Windows 加密数据应由原 Windows 用户继续使用。
+
+```powershell
+& '.\chatgpt-account-console-v版本号-windows-x64.exe' --data-dir 'D:\chatgpt-account-console'
+```
+
+单 EXE 启动后会打开浏览器并驻留托盘，右键托盘可退出。`--background` 仅启动后台服务，不打开浏览器和托盘。单 EXE 的 SHA256 校验见 Release 附件 `SINGLE_EXE_SHA256SUMS.txt`，ZIP 校验见 `SHA256SUMS.txt`。
+
+导入 TXT、双文件配对与批量退出确认的预览窗口按浏览器可视区域水平和垂直居中。长名单在弹窗内部滚动，确认和返回按钮保持可见，提交后的结果提示也在页面中央显示。
 
 ---
 

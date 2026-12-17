@@ -1,6 +1,6 @@
 # NAS 与开发板部署
 
-Windows 用户可继续使用绿色 ZIP。Docker 部署使用 GitHub Actions 构建的原生目标架构镜像，NAS 和开发板无需安装 Python 或编译依赖。
+Windows 用户可使用绿色 ZIP 或独立单 EXE。单 EXE 默认数据位于 `%LOCALAPPDATA%\ChatGPTAccountConsole\data`，ZIP 默认数据位于解压目录。Docker 部署使用 GitHub Actions 构建的原生目标架构镜像，NAS 和开发板无需安装 Python 或编译依赖。
 
 ## 选择架构
 

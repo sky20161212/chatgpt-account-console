@@ -20,9 +20,13 @@ internal static class ConsoleLauncher
     private const int DefaultPort = 8000;
     private const string Title = "ChatGPT 账号运维台";
     private static readonly string Root = AppDomain.CurrentDomain.BaseDirectory;
+    // The single-file bootstrapper keeps user state outside its versioned code cache.
+    // ZIP deployments continue to store state beside the launcher by default.
+    private static readonly string DataRoot = Path.GetFullPath(
+        Environment.GetEnvironmentVariable("CONSOLE_DATA_DIR") ?? Root);
     private static readonly string Script = Path.Combine(Root, "app.py");
-    private static readonly string Config = Path.Combine(Root, "config.json");
-    private static readonly string WorkDir = Path.Combine(Root, "work");
+    private static readonly string Config = Path.Combine(DataRoot, "config.json");
+    private static readonly string WorkDir = Path.Combine(DataRoot, "work");
     private static readonly string LogFile = Path.Combine(WorkDir, "launcher.log");
 
     private static readonly object LogLock = new object();
@@ -181,7 +185,8 @@ internal static class ConsoleLauncher
             FileName = python,
             WorkingDirectory = Root,
             Arguments = "-X utf8 -u \"" + Script + "\" --port " + PortText
-                + (File.Exists(Config) ? " --config \"" + Config + "\"" : ""),
+                + " --data-dir " + QuoteArgument(DataRoot)
+                + (File.Exists(Config) ? " --config " + QuoteArgument(Config) : ""),
             UseShellExecute = false,
             CreateNoWindow = true,
             WindowStyle = ProcessWindowStyle.Hidden,
@@ -192,6 +197,7 @@ internal static class ConsoleLauncher
         };
         start.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
         start.EnvironmentVariables["PYTHONUTF8"] = "1";
+        start.EnvironmentVariables["PYTHONDONTWRITEBYTECODE"] = "1";
         var process = new Process { StartInfo = start };
         process.OutputDataReceived += delegate(object sender, DataReceivedEventArgs e) {
             if (!string.IsNullOrEmpty(e.Data)) Log("[out] " + e.Data);
@@ -215,6 +221,22 @@ internal static class ConsoleLauncher
         // 只清理本次启动且未就绪的子进程，不影响占用端口的其他程序。
         KillTree(process);
         throw new InvalidOperationException("运维台服务启动失败，请检查 " + PortText + " 端口是否被其他程序占用，或查看 work\\launcher.log。");
+    }
+
+    // Windows command-line quoting also handles a data directory ending in a backslash.
+    private static string QuoteArgument(string value)
+    {
+        var result = new StringBuilder("\"");
+        int backslashes = 0;
+        foreach (char item in value)
+        {
+            if (item == '\\') { backslashes++; continue; }
+            result.Append('\\', item == '"' ? backslashes * 2 + 1 : backslashes);
+            result.Append(item);
+            backslashes = 0;
+        }
+        result.Append('\\', backslashes * 2);
+        return result.Append('"').ToString();
     }
 
     private static void EnsureReady()

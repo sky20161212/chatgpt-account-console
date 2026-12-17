@@ -79,13 +79,26 @@ jobs:
         env:
           RELEASE_VERSION: ${{ steps.version.outputs.version }}
         run: python -X utf8 scripts/smoke-portable.py --archive "dist/chatgpt-account-console-$env:RELEASE_VERSION-windows-x64.zip" --tests-dir tests
+      - name: Build self-contained single EXE
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: ./scripts/build-single-exe.ps1 -Version $env:RELEASE_VERSION -Archive "dist/chatgpt-account-console-$env:RELEASE_VERSION-windows-x64.zip" -OutputDir dist
+      - name: Verify single EXE independent startup and persistent data
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: python -X utf8 scripts/smoke-single-exe.py --exe "dist/chatgpt-account-console-$env:RELEASE_VERSION-windows-x64.exe" --archive "dist/chatgpt-account-console-$env:RELEASE_VERSION-windows-x64.zip"
       - name: Preserve verified release assets
         uses: actions/upload-artifact@v4
         with:
           name: windows-portable
           path: |
             dist/*.zip
+            dist/*.exe
             dist/SHA256SUMS.txt
+            dist/SINGLE_EXE_SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 7
 
@@ -116,6 +129,7 @@ jobs:
         working-directory: dist
         run: |
           sha256sum --check SHA256SUMS.txt
+          sha256sum --check SINGLE_EXE_SHA256SUMS.txt
           sha256sum --check DOCKER_SHA256SUMS.txt
       - name: Create and publish release
         env:
@@ -137,7 +151,7 @@ jobs:
           fi
           git fetch origin "refs/tags/$RELEASE_VERSION"
           test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$RELEASE_SHA"
-          gh release create "$RELEASE_VERSION" dist/*.zip dist/*.tar.gz dist/SHA256SUMS.txt dist/DOCKER_SHA256SUMS.txt dist/compose.yaml dist/container.env.example \
+          gh release create "$RELEASE_VERSION" dist/*.zip dist/*.exe dist/*.tar.gz dist/SHA256SUMS.txt dist/SINGLE_EXE_SHA256SUMS.txt dist/DOCKER_SHA256SUMS.txt dist/compose.yaml dist/container.env.example \
             --verify-tag --latest \
             --title "ChatGPT 账号运维台 $RELEASE_VERSION" \
             --notes-file .github/RELEASE_NOTES.md
