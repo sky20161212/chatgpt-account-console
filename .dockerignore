@@ -10,6 +10,8 @@
 !mail_bridge.py
 !recovery_store.py
 !index.html
+!assets/
+!assets/app.svg
 !config.example.json
 !LICENSE
 !extras/
