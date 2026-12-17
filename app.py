@@ -42,12 +42,13 @@ from contextlib import nullcontext, closing
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, urlparse, parse_qs
+from urllib.parse import quote, urlparse, parse_qs, parse_qsl
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import mail_bridge  # 复用已验证的 Outlook 取件/验证码提取逻辑
+from extras.gpt2fa.totp import current_totp
 from lan_access import AccessPolicy
 
 SETTINGS_LOCK = threading.RLock()
@@ -2850,6 +2851,51 @@ def build_export_bundle(format_key, token_items, rotate_tasks=None, rebind_tasks
     raise ValueError(f"不支持的导出格式: {key}")
 
 
+TOTP_PERIOD = 30
+TOTP_DIGITS = 6
+TOTP_MAX_SECRET_LENGTH = 2048
+TOTP_MAX_BODY_LENGTH = 32 * 1024
+POST_MAX_BODY_LENGTH = 4 * 1024 * 1024
+
+
+def _unique_json_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("Duplicate JSON field")
+    return fields
+
+
+def _totp_code(raw, server_time):
+    invalid_secret = "请输入有效的 Base32 密钥或 otpauth TOTP URI。"
+    if not isinstance(raw, str) or not 1 <= len(raw) <= TOTP_MAX_SECRET_LENGTH:
+        raise ValueError(invalid_secret)
+    secret = raw.strip()
+    if secret.lower().startswith("otpauth://"):
+        try:
+            if any(ord(char) < 32 or ord(char) == 127 for char in secret):
+                raise ValueError()
+            uri = urlparse(secret)
+            pairs = parse_qsl(uri.query, keep_blank_values=True, strict_parsing=True,
+                              errors="strict", max_num_fields=32)
+            options = {key.lower(): value for key, value in pairs}
+            if len(options) != len(pairs) or uri.fragment:
+                raise ValueError()
+        except ValueError:
+            raise ValueError(invalid_secret) from None
+        if (uri.netloc.lower() != "totp" or "counter" in options
+                or options.get("algorithm", "sha1").lower() != "sha1"
+                or options.get("digits", str(TOTP_DIGITS)) != str(TOTP_DIGITS)
+                or options.get("period", str(TOTP_PERIOD)) != str(TOTP_PERIOD)):
+            raise ValueError("otpauth URI 仅支持 TOTP（SHA1、6 位、30 秒）。")
+        secret = options.get("secret", "")
+    if not re.fullmatch(r"[A-Za-z2-7=\s-]+", secret):
+        raise ValueError(invalid_secret)
+    try:
+        return current_totp(secret, for_time=server_time, period=TOTP_PERIOD, digits=TOTP_DIGITS)
+    except ValueError:
+        raise ValueError(invalid_secret) from None
+
+
 # ---- HTTP Handler ----
 class AppHandler(BaseHTTPRequestHandler):
     timeout = 15
@@ -2880,7 +2926,7 @@ class AppHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body_bytes)
 
-    def _read_body(self):
+    def _read_body(self, max_length=POST_MAX_BODY_LENGTH):
         if hasattr(self, "_body_cache"):
             return self._body_cache
         lengths = self.headers.get_all("Content-Length", ["0"])
@@ -2888,8 +2934,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 or not re.fullmatch(r"[0-9]+", lengths[0], re.ASCII)):
             raise ValueError("无效的请求体长度")
         length = int(lengths[0])
-        if not 0 <= length <= 4 * 1024 * 1024:
-            raise ValueError("请求体必须小于 4 MiB")
+        if not 0 <= length <= max_length:
+            raise ValueError("请求体长度超限")
         body = self.rfile.read(length)
         if len(body) != length:
             raise ValueError("请求体不完整")
@@ -2932,6 +2978,63 @@ class AppHandler(BaseHTTPRequestHandler):
 
     def _history(self):
         return getattr(self.server, "history", None) or HISTORY
+
+    def _post_totp(self):
+        try:
+            payload = json.loads(self._read_body().decode("utf-8"), object_pairs_hook=_unique_json_fields)
+        except (ValueError, RecursionError):
+            self._json(400, {"error": "JSON 解析失败"})
+            return
+        if not isinstance(payload, dict):
+            self._json(400, {"error": "请求体格式错误"})
+            return
+
+        label = ""
+        task_source = payload.keys() == {"kind", "task_id"} and payload["kind"] == "rotate"
+        unavailable = {"error": "没有可用的 2FA 更换成功结果"}
+        if task_source:
+            task_id = payload["task_id"]
+            if (not isinstance(task_id, str) or len(task_id) > 128
+                    or not task_id.isprintable() or not task_id.strip()):
+                self._json(400, {"error": "任务标识无效"})
+                return
+            try:
+                history = self._history()
+                if history is not None:
+                    task = history.get_task("rotate", task_id, include_payload=True)
+                elif self.rotate_manager is not None:
+                    with self.rotate_manager.lock:
+                        task = dict(self.rotate_manager.tasks.get(task_id, {}))
+                else:
+                    task = None
+            except (HistoryUnavailable, TaskHistoryError):
+                self._json(404, unavailable)
+                return
+            if not task or task.get("status") != "success" or not task.get("new_secret"):
+                self._json(404, unavailable)
+                return
+            secret = task["new_secret"]
+            label = task.get("email") or ""
+        elif payload.keys() == {"secret"}:
+            secret = payload["secret"]
+        else:
+            self._json(400, {"error": "请提供手动密钥或一个 2FA 更换任务。"})
+            return
+
+        server_time = time.time()
+        try:
+            code = _totp_code(secret, server_time)
+        except ValueError as exc:
+            self._json(404 if task_source else 400, unavailable if task_source else {"error": str(exc)})
+            return
+        self._json(200, {
+            "code": code,
+            "period": TOTP_PERIOD,
+            "digits": TOTP_DIGITS,
+            "server_time": server_time,
+            "valid_until": (int(server_time // TOTP_PERIOD) + 1) * TOTP_PERIOD,
+            "label": label,
+        })
 
     def _task_page(self, kind, manager, query_string):
         query = parse_qs(query_string, keep_blank_values=True)
@@ -3103,7 +3206,7 @@ class AppHandler(BaseHTTPRequestHandler):
             self._reject(415, "请求必须使用 application/json")
             return
         try:
-            self._read_body()
+            self._read_body(TOTP_MAX_BODY_LENGTH if path == "/api/totp" else POST_MAX_BODY_LENGTH)
         except (ValueError, OSError):
             self._reject(400, "请求体长度无效或读取失败")
             return
@@ -3155,6 +3258,9 @@ class AppHandler(BaseHTTPRequestHandler):
                 return self._post_routes(path)
 
     def _post_routes(self, path):
+        if path == "/api/totp":
+            self._post_totp()
+            return
 
         if path == "/api/history/cleanup":
             history = self._history()

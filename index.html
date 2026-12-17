@@ -217,6 +217,13 @@ body {
   font-family: "SFMono-Regular", Consolas, monospace; margin-top: 12px;
 }
 .fmt-hint b { color: var(--violet); font-weight: 600; }
+#totpPanel{grid-column:1/-1}
+#totpSourceLabel{overflow-wrap:anywhere}
+#totpPanel .totp-readout{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-top:16px}
+#totpCode{font:600 30px/1.25 var(--ui);font-variant-numeric:tabular-nums;letter-spacing:.12em;user-select:all}
+#totpProgress{width:88px;accent-color:var(--primary)}
+#totpPanel.ending #totpProgress{accent-color:#ba5700}
+#totpPanel.ending #totpCountdown{color:#924300}
 </style>
 <style id="local-page-theme">
 /* 微澜  ·  ChatGPT 账号运维台
@@ -339,6 +346,7 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
 .config-item .v{font-family:var(--mono);font-size:13px}
 @media(min-width:1600px){.header .env{right:max(var(--edge),calc((100% - 1272px)/2))}}
 @media(min-width:1101px){
+ #totpPanel{grid-column:2;grid-row:3}
  .panel:not(#panel-config){grid-template-rows:auto auto 1fr}
  .panel>.card:first-child:not(:only-child){grid-row:2/4}
  .panel>.card:nth-child(2){grid-column:2;grid-row:2}
@@ -647,6 +655,28 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
       </div>
       <div class="task-list" id="rotateTaskList"></div>
     </div>
+    <section class="card" id="totpPanel" aria-labelledby="totpTitle">
+      <h2 id="totpTitle">实时验证码</h2>
+      <p class="desc" id="totpSourceLabel">手动输入密钥，或从成功的 2FA 更换记录查看验证码。</p>
+      <form id="totpForm">
+        <div class="field">
+          <label for="totpSecret">Base32 密钥或 otpauth 链接</label>
+          <input id="totpSecret" type="password" autocomplete="off" spellcheck="false" required>
+        </div>
+        <div class="actions">
+          <button class="btn" type="submit">显示验证码</button>
+          <button class="btn ghost" type="button" id="totpRetry" hidden>重新获取验证码</button>
+          <button class="btn ghost" type="button" id="totpStop">停止并清空</button>
+        </div>
+      </form>
+      <div class="totp-readout">
+        <span id="totpCode" aria-label="当前验证码">------</span>
+        <button class="btn ghost" type="button" id="totpCopy" disabled>复制验证码</button>
+        <progress id="totpProgress" aria-label="有效期剩余秒数" max="30" value="0"></progress>
+        <span id="totpCountdown"></span>
+      </div>
+      <p class="feedback" id="totpFeedback" role="status"></p>
+    </section>
   </div>
 
   <!-- ============ 导出中心（Cockpit 授权导出 + 多格式导出） ============ -->
@@ -910,11 +940,148 @@ document.querySelectorAll('.tab').forEach(tab => {
     tab.classList.add('active');
     $('panel-' + tab.dataset.tab).classList.add('active');
     activePage = tab.dataset.tab;
+    syncTotp();
     scheduleActivePage();
   });
 });
 
 /* ---------- 工具函数 ---------- */
+let totpActive = false;
+let totpSource = null;
+let totpRevision = 0;
+let totpTimer;
+let totpDeadline = 0;
+let totpRefreshAt = 0;
+let totpController;
+
+function clearTotpDisplay() {
+  clearTimeout(totpTimer);
+  totpDeadline = 0;
+  totpRefreshAt = 0;
+  $('totpCode').textContent = '------';
+  $('totpCopy').disabled = true;
+  $('totpProgress').value = 0;
+  $('totpCountdown').textContent = '';
+  $('totpPanel').classList.remove('ending');
+}
+function suspendTotp() {
+  ++totpRevision;
+  totpController?.abort();
+  clearTotpDisplay();
+  $('totpRetry').hidden = true;
+  feedback('totpFeedback', '');
+}
+function tickTotp() {
+  clearTimeout(totpTimer);
+  const remaining = totpDeadline - performance.now();
+  if (remaining <= 0) {
+    $('totpCode').textContent = '------';
+    $('totpCopy').disabled = true;
+    $('totpProgress').value = 0;
+    $('totpCountdown').textContent = '正在换码…';
+    $('totpPanel').classList.remove('ending');
+    // Hide conservatively before expiry, then wait until the server is certainly
+    // in the next period. Refreshing at the early deadline can fetch the old code.
+    const wait = totpRefreshAt - performance.now();
+    if (wait <= 0) return syncTotp();
+    totpTimer = setTimeout(syncTotp, wait + 10);
+    return;
+  }
+  const seconds = Math.ceil(remaining / 1000);
+  $('totpCountdown').textContent = '剩余 ' + seconds + ' 秒' + (seconds <= 5 ? '（即将过期）' : '');
+  $('totpProgress').value = seconds;
+  $('totpPanel').classList.toggle('ending', seconds <= 5);
+  totpTimer = setTimeout(tickTotp, Math.min(remaining, 250));
+}
+async function syncTotp() {
+  suspendTotp();
+  if (!totpActive || !totpSource || !pageIsVisible('rotate')) return;
+  const revision = totpRevision;
+  totpController = new AbortController();
+  const started = performance.now();
+  feedback('totpFeedback', '正在同步验证码…');
+  try {
+    const response = await fetch('/api/totp', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, cache: 'no-store',
+      signal: totpController.signal, body: JSON.stringify(totpSource),
+    });
+    const data = await response.json();
+    if (revision !== totpRevision) return;
+    if (!response.ok) throw new Error(data.error || '验证码同步失败');
+    const ttl = (data.valid_until - data.server_time) * 1000;
+    if (typeof data.code !== 'string' || !/^\d{6}$/.test(data.code) || data.period !== 30 || data.digits !== 6 ||
+        !Number.isFinite(data.server_time) || !Number.isFinite(data.valid_until) ||
+        !Number.isFinite(ttl) || ttl <= 0 || ttl > 30000) throw new Error('验证码响应无效');
+    // Counting the full request duration keeps a delayed reply from reviving an expired code.
+    totpDeadline = started + ttl;
+    totpRefreshAt = performance.now() + ttl;
+    if (performance.now() >= totpDeadline) {
+      feedback('totpFeedback', '响应较慢，等待下一轮验证码…');
+      tickTotp();
+      return;
+    }
+    $('totpCode').textContent = data.code;
+    $('totpCopy').disabled = false;
+    $('totpSourceLabel').textContent = totpSource.kind === 'rotate'
+      ? `来源：${typeof data.label === 'string' ? data.label : ''} · 所选 2FA 更换成功记录`
+      : '来源：手动输入的密钥（不保存）';
+    feedback('totpFeedback', '');
+    tickTotp();
+  } catch (error) {
+    if (revision !== totpRevision) return;
+    clearTotpDisplay();
+    $('totpRetry').hidden = false;
+    feedback('totpFeedback', error.message + '。请重新获取验证码。', 'error');
+  }
+}
+$('totpForm').addEventListener('submit', event => {
+  event.preventDefault();
+  totpSource = { secret: $('totpSecret').value.trim() };
+  totpActive = true;
+  syncTotp();
+});
+$('totpSecret').addEventListener('input', () => {
+  totpActive = false;
+  totpSource = null;
+  suspendTotp();
+  $('totpSourceLabel').textContent = '手动输入密钥，或从成功的 2FA 更换记录查看验证码。';
+});
+$('totpRetry').addEventListener('click', syncTotp);
+$('totpStop').addEventListener('click', () => {
+  totpActive = false;
+  totpSource = null;
+  $('totpSecret').value = '';
+  suspendTotp();
+  $('totpSourceLabel').textContent = '手动输入密钥，或从成功的 2FA 更换记录查看验证码。';
+});
+window.addEventListener('offline', () => {
+  if (!totpActive) return;
+  suspendTotp();
+  $('totpRetry').hidden = false;
+  feedback('totpFeedback', '网络已断开。恢复连接后请重新获取验证码。', 'error');
+});
+$('totpCopy').addEventListener('click', async () => {
+  if (!totpDeadline) return;
+  if (performance.now() >= totpDeadline) return tickTotp();
+  const revision = totpRevision;
+  const code = $('totpCode').textContent;
+  try {
+    await navigator.clipboard.writeText(code);
+  } catch {
+    if (revision !== totpRevision) return;
+    if (performance.now() >= totpDeadline) return tickTotp();
+    const input = document.createElement('textarea');
+    input.value = code;
+    input.style.cssText = 'position:fixed;opacity:0;pointer-events:none';
+    $('totpPanel').append(input);
+    input.select();
+    let copied = false;
+    try { copied = document.execCommand('copy'); } catch {} finally { input.remove(); }
+    if (!copied) return showSubmissionToast('请选中六位验证码并手动复制。', 'error');
+  }
+  if (revision === totpRevision && performance.now() < totpDeadline) showSubmissionToast('验证码已复制', 'success');
+});
+
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
@@ -1385,6 +1552,8 @@ function renderRotate(tasks, data = {}) {
     if (taskHistoryDetail(t)) { detail = taskHistoryDetail(t); cls = 'await'; }
     const copyBtn = (t.has_secret || t.has_credentials) && ['success', 'pending_activation'].includes(t.status)
       ? `<button class="copy-btn" data-action="copy">${t.status === 'pending_activation' ? '复制候选密钥' : '复制新 2FA'}</button>` : '';
+    const totpBtn = t.status === 'success' && t.has_secret
+      ? '<button class="copy-btn" data-action="totp">查看验证码</button>' : '';
     return `
       <div class="task" data-id="${esc(t.id)}">
         ${badge(t.status)}
@@ -1393,6 +1562,7 @@ function renderRotate(tasks, data = {}) {
           <div class="detail ${cls}">${esc(detail)}</div>
         </div>
         ${copyBtn}
+        ${totpBtn}
       </div>`;
   }).join('');
 }
@@ -1402,8 +1572,18 @@ function refreshRotate() {
 }
 
 $('rotateTaskList').addEventListener('click', event => {
-  const button = event.target.closest('button[data-action="copy"]');
-  if (button) copyTaskCredentials('rotate', button.closest('.task').dataset.id, button);
+  const button = event.target.closest('button[data-action]');
+  if (!button) return;
+  const id = button.closest('.task').dataset.id;
+  if (button.dataset.action === 'copy') copyTaskCredentials('rotate', id, button);
+  if (button.dataset.action === 'totp') {
+    totpSource = { kind: 'rotate', task_id: id };
+    totpActive = true;
+    $('totpSecret').value = '';
+    $('totpSourceLabel').textContent = '正在读取所选 2FA 成功记录的验证码…';
+    syncTotp();
+    $('totpPanel').scrollIntoView({ block: 'center', behavior: 'auto' });
+  }
 });
 
 function parseAccountLine(line, number) {
@@ -2038,6 +2218,9 @@ function scheduleActivePage() {
   else if (taskPages[activePage]) pollActivePage(activePage, view);
 }
 document.addEventListener('visibilitychange', scheduleActivePage);
+document.addEventListener('visibilitychange', syncTotp);
+window.addEventListener('pagehide', suspendTotp);
+window.addEventListener('pageshow', event => { if (event.persisted) syncTotp(); });
 toggleMailMode();
 scheduleActivePage();
 </script>

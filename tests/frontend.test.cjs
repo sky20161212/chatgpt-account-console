@@ -68,6 +68,173 @@ function deferred() {
   return { promise, resolve };
 }
 
+const totpReply = (code, seconds = 30) => ({
+  data: {code, period: 30, digits: 6, server_time: 180 - seconds, valid_until: 180, label: ''},
+});
+async function startManualTotp(page) {
+  await page.locator('.tab[data-tab="rotate"]').click();
+  await page.locator('#totpSecret').fill('JBSWY3DPEHPK3PXP');
+  await page.locator('#totpForm button[type=submit]').click();
+}
+test('manual TOTP counts down locally, clears on rollover and waits for a fresh response', async t => {
+  const next = deferred();
+  let calls = 0;
+  const {page} = await open(t, {'/api/totp': body => {
+    assert.deepEqual(body, {secret: 'JBSWY3DPEHPK3PXP'});
+    return ++calls === 1 ? totpReply('001234', 4) : next.promise;
+  }});
+  await page.setViewportSize({width: 390, height: 844});
+  await page.clock.install();
+  await startManualTotp(page);
+  await until(page, '#totpCode', '001234');
+  await page.clock.runFor(2100);
+  assert.match(await page.locator('#totpCountdown').textContent(), /2 秒/);
+  assert.equal(calls, 1);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await page.clock.runFor(2000);
+  assert.equal(await page.locator('#totpCode').textContent(), '------');
+  assert.ok(await page.locator('#totpCopy').isDisabled());
+  next.resolve(totpReply('023456'));
+  await until(page, '#totpCode', '023456');
+  assert.equal(calls, 2);
+});
+test('manual TOTP copies leading zeros with Clipboard API and legacy fallback', async t => {
+  const {page} = await open(t, {'/api/totp': () => totpReply('000123')});
+  await startManualTotp(page);
+  await until(page, '#totpCode', '000123');
+  for (const mode of ['clipboard', 'absent', 'denied']) {
+    await page.evaluate(mode => {
+      window.copiedCode = null;
+      Object.defineProperty(navigator, 'clipboard', {configurable:true,
+        value: mode === 'absent' ? undefined : {writeText: async value => {
+          if (mode === 'denied') throw new Error('Denied');
+          window.copiedCode = ['clipboard', value];
+        }}});
+      document.execCommand = command => {
+        const input = document.activeElement;
+        if (!input.closest('#totpPanel') || command !== 'copy') return false;
+        window.copiedCode = ['legacy', input.value.slice(input.selectionStart, input.selectionEnd)];
+        return true;
+      };
+    }, mode);
+    await page.locator('#totpCopy').click();
+    assert.deepEqual(await page.evaluate(() => window.copiedCode),
+      [mode === 'clipboard' ? 'clipboard' : 'legacy', '000123']);
+    await page.locator('#submissionToastClose').click();
+  }
+});
+test('manual TOTP handles late responses, errors, and stop while fetching', async t => {
+  const late = deferred(), stopped = deferred();
+  let calls = 0;
+  const {page} = await open(t, {'/api/totp': () => {
+    calls++;
+    if (calls === 1) return late.promise;
+    if (calls === 2) return {status: 400, data: {error:'密钥无效'}};
+    return stopped.promise;
+  }});
+  await page.clock.install();
+  await startManualTotp(page);
+  await page.clock.runFor(2000);
+  late.resolve(totpReply('900001', 1));
+  await until(page, '#totpFeedback', '等待下一轮');
+  assert.ok(await page.locator('#totpCopy').isDisabled());
+  assert.equal(await page.locator('#totpCode').textContent(), '------');
+  await page.clock.runFor(1100);
+  const submit = page.locator('#totpForm button[type=submit]');
+  await until(page, '#totpFeedback', '密钥无效');
+  await submit.click();
+  await page.locator('#totpStop').click();
+  stopped.resolve(totpReply('900003'));
+  await page.clock.runFor(60000);
+  assert.equal(await page.locator('#totpSecret').inputValue(), '');
+  assert.equal(await page.locator('#totpCode').textContent(), '------');
+  assert.equal(calls, 3);
+});
+test('manual TOTP suspends on tab and visibility changes and resyncs on return', async t => {
+  let calls = 0;
+  const {page} = await open(t, {'/api/totp': () => totpReply(String(++calls).padStart(6, '0'))});
+  await page.clock.install();
+  await startManualTotp(page);
+  await until(page, '#totpCode', '000001');
+  await page.locator('.tab[data-tab="config"]').click();
+  await page.clock.fastForward(61000);
+  assert.equal(calls, 1);
+  assert.equal(await page.locator('#totpCode').textContent(), '------');
+  await page.locator('.tab[data-tab="rotate"]').click();
+  await until(page, '#totpCode', '000002');
+  async function visibility(value) {
+    await page.evaluate(value => {
+      Object.defineProperty(document, 'visibilityState', {configurable:true, value});
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, value);
+  }
+  await visibility('hidden');
+  await page.clock.fastForward(61000);
+  assert.equal(calls, 2);
+  assert.ok(await page.locator('#totpCopy').isDisabled());
+  await visibility('visible');
+  await until(page, '#totpCode', '000003');
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+  await until(page, '#totpFeedback', '网络已断开');
+  await page.clock.fastForward(61000);
+  assert.equal(calls, 3);
+  assert.equal(await page.locator('#totpCode').textContent(), '------');
+});
+
+test('TOTP hides early on a slow connection and waits for the next server period', async t => {
+  const delayed = deferred();
+  let calls = 0;
+  const { page } = await open(t, { '/api/totp': () => ++calls === 1 ? delayed.promise : totpReply('222222') });
+  await page.clock.install({ time: new Date('2040-01-01T00:00:00Z') });
+  await startManualTotp(page);
+  await page.clock.runFor(1000);
+  delayed.resolve(totpReply('111111', 5));
+  await until(page, '#totpCode', '111111');
+  await page.clock.runFor(4100);
+  assert.equal(await page.locator('#totpCode').textContent(), '------');
+  assert.equal(calls, 1, 'do not request the next code before the server boundary');
+  assert.equal(await page.locator('#totpCopy').isDisabled(), true);
+  await page.clock.runFor(1100);
+  await until(page, '#totpCode', '222222');
+  assert.equal(calls, 2);
+});
+
+test('successful TOTP task sources expose codes without fetching their secrets and can retry', async t => {
+  let calls = 0;
+  const { page, requests } = await open(t, {
+    '/api/rotate/tasks': () => ({ data: { tasks: [
+      { id: 'archived-success', email: 'owner@example.test', status: 'success', has_secret: true, archived: true },
+      { id: 'pending', email: 'pending@example.test', status: 'pending_activation', has_secret: true },
+      { id: 'failed', email: 'failed@example.test', status: 'failed', has_secret: true },
+      { id: 'empty', email: 'empty@example.test', status: 'success', has_secret: false },
+    ] } }),
+    '/api/totp': body => {
+      assert.deepEqual(body, { kind: 'rotate', task_id: 'archived-success' });
+      if (++calls === 1) return { status: 503, data: { error: '临时不可用' } };
+      const reply = totpReply('000042');
+      reply.data.label = 'owner@example.test';
+      return reply;
+    },
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('.tab[data-tab="rotate"]').click();
+  await until(page, '#rotateTaskList', 'owner@example.test');
+  assert.equal(await page.locator('#rotateTaskList button[data-action="totp"]').count(), 1);
+  await page.locator('#totpSecret').fill('PREVIOUS-MANUAL-KEY');
+  await page.locator('[data-id="archived-success"] button[data-action="totp"]').click();
+  await until(page, '#totpFeedback', '临时不可用');
+  assert.equal(await page.locator('#totpSecret').inputValue(), '');
+  await page.locator('#totpRetry').click();
+  await until(page, '#totpCode', '000042');
+  await until(page, '#totpSourceLabel', 'owner@example.test');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  assert.equal(requests.some(request => request.path === '/api/task/credentials'), false);
+  assert.equal(requests.filter(request => request.path === '/api/totp').length, 2);
+  await page.locator('#totpStop').click();
+  assert.equal(await page.locator('#totpCode').textContent(), '------');
+  assert.equal(await page.locator('#totpRetry').isVisible(), false);
+});
+
 test('navigation order and editable concurrency live in configuration', async t => {
   const { page, requests } = await open(t, {
     '/api/config': () => ({ data: { max_parallel: 5, proxy: 'direct',
