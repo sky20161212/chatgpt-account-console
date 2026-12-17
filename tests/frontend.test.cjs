@@ -613,6 +613,203 @@ test('history search debounces input and ignores an old response after a new fil
   assert.deepEqual(requests.filter(r => r.path === '/api/tasks').map(r => r.query.q), ['', 'latest@example.test']);
 });
 
+const failedExportPath = '/api/failed-accounts/export';
+const failedDismissPath = '/api/failed-accounts/dismiss';
+const failedRows = 'page-one@example.test----synthetic-password-1----SYNTHETIC2FA1\npage-two@example.test----synthetic-password-2----SYNTHETIC2FA2\n';
+const failedFile = { text: failedRows, filename: '失败账号.txt', count: 2,
+  total_failed: 5, skipped_count: 2, duplicate_count: 1, export_id: 'synthetic-receipt' };
+
+test('all four history pages expose failed export and visibility controls on a narrow screen', async t => {
+  const { page, requests } = await open(t, {
+    [failedExportPath]: () => ({ data: { count: 0, total_failed: 0, skipped_count: 0, duplicate_count: 0 } }),
+  });
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const kind of ['rebind', 'rotate', 'cockpit', 'logout']) {
+    if (kind !== 'rebind') await page.locator(`.tab[data-tab="${kind}"]`).click();
+    const toolbar = page.locator('#' + kind + 'History');
+    const button = toolbar.getByRole('button', { name: '导出失败账号' });
+    assert.match(await button.getAttribute('title'), /跨页.+忽略状态筛选/);
+    assert.equal(await toolbar.getByRole('checkbox', { name: '显示已导出失败' }).isChecked(), false);
+    assert.ok(await toolbar.evaluate(element => element.scrollWidth <= element.clientWidth));
+    await toolbar.getByRole('combobox', { name: '任务状态' }).selectOption('success');
+    await button.click();
+    await until(page, `#${kind}HistoryExportFeedback`, '没有可导出的失败账号');
+    assert.deepEqual(requests.filter(r => r.path === failedExportPath).at(-1).body,
+      { kind, q: '', include_exported: false });
+  }
+  assert.equal(requests.filter(r => r.path === failedDismissPath).length, 0);
+});
+
+test('failed export downloads complete cross-page text before dismissal and reloads history counts', async t => {
+  let dismissed = false;
+  const { page, requests } = await open(t, {
+    '/api/tasks': (_, query) => {
+      const show = query.show_exported === '1';
+      const visible = !dismissed || show;
+      const pages = visible ? 2 : 1;
+      const current = Math.min(pages, Number(query.page));
+      const total = visible ? 21 : 18;
+      const task = { id: `match-${current}`, status: 'failed', archived: true, failed_exported: dismissed,
+        old_email: `page-${current === 1 ? 'one' : 'two'}@example.test` };
+      const skipped = { id: 'skipped', status: 'failed', archived: true, old_email: 'skipped@example.test' };
+      const tasks = current === 2 ? [task] : visible ? [task, skipped] : [skipped];
+      return { data: { tasks, page: current, pages, total, stats: { total, failed: total } } };
+    },
+    [failedExportPath]: () => ({ data: { ...failedFile, total_failed: 21, skipped_count: 18 } }),
+    [failedDismissPath]: () => {
+      dismissed = true;
+      return { data: { hidden: 3 } };
+    },
+  });
+  await page.locator('#rebindHistorySearch').fill('  @example.test  ');
+  await page.locator('#rebindHistoryStatus').selectOption('failed');
+  await until(page, '#taskList', 'page-one@example.test');
+  await page.locator('#rebindHistoryNext').click();
+  await until(page, '#taskList', 'page-two@example.test');
+  await page.evaluate(() => {
+    const nativeDownload = download;
+    download = async (...args) => {
+      await nativeDownload(...args);
+      await new Promise(resolve => { window.releaseFailedDownload = resolve; });
+    };
+  });
+  const downloadEvent = page.waitForEvent('download');
+  await page.locator('#rebindHistoryExport').click();
+  const file = await downloadEvent;
+  assert.equal(file.suggestedFilename(), failedFile.filename);
+  assert.equal(readFileSync(await file.path(), 'utf8'), failedRows);
+  assert.equal(requests.some(r => r.path === failedDismissPath), false);
+  await until(page, '#taskList', 'page-two@example.test');
+  assert.equal(await page.locator('#rebindHistoryExport').isDisabled(), true);
+  await page.locator('.tab[data-tab="rotate"]').click();
+  assert.equal(await page.locator('#rotateHistoryExport').isDisabled(), true);
+  await page.locator('.tab[data-tab="rebind"]').click();
+  await page.locator('#rebindHistoryExport').dispatchEvent('click');
+  assert.deepEqual(requests.filter(r => r.path === failedExportPath).map(r => r.body),
+    [{ kind: 'rebind', q: '@example.test', include_exported: false }]);
+  await page.evaluate(() => window.releaseFailedDownload());
+  await until(page, '#submissionToastMessage', '已开始下载 2 条失败账号（跳过 18 条，合并 1 条重复记录），已收起 3 条失败记录');
+  assert.deepEqual(requests.filter(r => r.path === failedDismissPath).map(r => r.body), [{ export_id: failedFile.export_id }]);
+  await until(page, '#rebindHistoryPage', '第 1 / 1 页 · 共 18 条');
+  assert.equal(await page.locator('#rebindStats .stat.failed .num').textContent(), '18');
+  assert.equal(await page.locator('#taskList [data-id^="match-"]').count(), 0);
+  await until(page, '#taskList', 'skipped@example.test');
+  assert.equal(await page.locator('#rebindHistoryExport').isDisabled(), false);
+  const visibility = page.locator('#rebindHistoryShowExported');
+  await visibility.check();
+  await until(page, '#rebindHistoryPage', '第 1 / 2 页 · 共 21 条');
+  assert.deepEqual(requests.filter(r => r.path === '/api/tasks').at(-1).query,
+    { page: '1', page_size: '20', q: '@example.test', status: 'failed', show_exported: '1' });
+  await until(page, '#taskList', 'page-one@example.test');
+  await page.locator('#rebindHistoryNext').click();
+  await until(page, '#rebindHistoryPage', '第 2 / 2 页');
+  await visibility.uncheck();
+  await until(page, '#rebindHistoryPage', '第 1 / 1 页 · 共 18 条');
+  assert.deepEqual(requests.filter(r => r.path === '/api/tasks').at(-1).query,
+    { page: '1', page_size: '20', q: '@example.test', status: 'failed' });
+});
+
+test('cancelled download click does not dismiss failed records', async t => {
+  const { page, requests } = await open(t, {
+    '/api/failed-accounts/export': () => ({ data: failedFile }),
+  });
+  await page.evaluate(() => document.addEventListener('click', event => {
+    if (event.target.matches('a[download]')) event.preventDefault();
+  }, true));
+  await page.locator('#rebindHistoryExport').click();
+  await until(page, '#rebindHistoryExportFeedback', '下载动作已取消');
+  assert.equal(requests.some(request => request.path === failedDismissPath), false);
+});
+
+test('failed export preserves cards on errors and retries only dismissal after a download', async t => {
+  let dismissed = false, dismissCalls = 0, downloads = 0;
+  const replies = [
+    { data: { count: 0, total_failed: 2, skipped_count: 2 } },
+    { status: 500, data: { error: '导出服务离线' } },
+    { data: { ...failedFile, export_id: '' } },
+    { data: { ...failedFile, text: '' } },
+    { data: failedFile },
+    { data: failedFile },
+  ];
+  const { page, requests } = await open(t, {
+    '/api/tasks': (_, query) => ({ data: { tasks: dismissed && query.show_exported !== '1' ? [] : [
+      { id: 'failed', status: 'failed', archived: true, old_email: 'failure@example.test' },
+    ] } }),
+    [failedExportPath]: () => replies.shift(),
+    [failedDismissPath]: () => {
+      if (++dismissCalls === 1) return { status: 500, data: { error: '历史不可写' } };
+      dismissed = true;
+      return { data: { hidden: 1 } };
+    },
+  });
+  page.on('download', () => downloads++);
+  const button = page.locator('#rebindHistoryExport');
+  await page.locator('#rebindHistoryShowExported').check();
+  await until(page, '#taskList', 'failure@example.test');
+  await page.evaluate(() => {
+    const nativeDownload = download;
+    download = async (...args) => {
+      if (!window.failedDownloadAllowed) throw new Error('下载启动失败');
+      await nativeDownload(...args);
+    };
+  });
+  for (const message of ['没有可导出的失败账号（跳过 2 条）', '导出服务离线', '收起凭据无效', '收起凭据无效', '下载启动失败']) {
+    await button.click();
+    await until(page, '#rebindHistoryExportFeedback', message);
+    assert.equal(await button.isDisabled(), false);
+    assert.equal(await page.locator('#taskList .task').count(), 1);
+    assert.equal(requests.some(r => r.path === failedDismissPath), false);
+    assert.equal(downloads, 0);
+  }
+  await page.evaluate(() => { window.failedDownloadAllowed = true; });
+  const downloadEvent = page.waitForEvent('download');
+  await button.click();
+  await downloadEvent;
+  await until(page, '#submissionToastMessage', '文件已开始下载，收起失败，可重试。历史不可写');
+  assert.equal(await page.locator('#taskList .task').count(), 1);
+  assert.equal(await button.textContent(), '重试收起');
+  await button.click();
+  await until(page, '#submissionToastMessage', '已收起 1 条失败记录');
+  await page.locator('#rebindHistoryShowExported').uncheck();
+  await until(page, '#taskList', '还没有任务');
+  assert.deepEqual(requests.filter(r => r.path === failedExportPath).map(r => r.body),
+    Array(6).fill({ kind: 'rebind', q: '', include_exported: true }));
+  assert.deepEqual(requests.filter(r => r.path === failedDismissPath).map(r => r.body),
+    Array(2).fill({ export_id: failedFile.export_id }));
+  assert.equal(downloads, 1);
+  assert.equal(await button.textContent(), '导出失败账号');
+});
+
+test('late failed export dismissal refreshes only current history after changing the search and visibility', async t => {
+  const stale = deferred(), dismissal = deferred();
+  const currentHistory = q => ({ data: { tasks: [{ id: 'current', status: 'failed', old_email: q }], page: 1, pages: 1, total: 1 } });
+  const { page, requests } = await open(t, {
+    '/api/tasks': (_, query) => query.q === 'old@example.test' ? stale.promise : currentHistory(query.q),
+    [failedExportPath]: () => ({ data: failedFile }),
+    [failedDismissPath]: () => dismissal.promise,
+  });
+  const oldRequest = page.waitForRequest(request => new URL(request.url()).searchParams.get('q') === 'old@example.test');
+  await page.locator('#rebindHistorySearch').fill('old@example.test');
+  await oldRequest;
+  const startedDismissal = page.waitForRequest(request => request.url().endsWith(failedDismissPath));
+  await page.locator('#rebindHistoryExport').click();
+  await startedDismissal;
+  await page.locator('#rebindHistorySearch').fill('new@example.test');
+  await page.locator('#rebindHistoryShowExported').check();
+  await until(page, '#taskList', 'new@example.test');
+  await page.locator('.tab[data-tab="logout"]').click();
+  stale.resolve(currentHistory('stale@example.test'));
+  dismissal.resolve({ data: { hidden: 1 } });
+  await until(page, '#rebindHistoryExportFeedback', '已收起 1 条失败记录');
+  assert.equal(await page.locator('#submissionToast').isVisible(), false);
+  await page.locator('.tab[data-tab="rebind"]').click();
+  await until(page, '#taskList', 'new@example.test');
+  assert.deepEqual(requests.filter(r => r.path === failedExportPath).at(-1).body,
+    { kind: 'rebind', q: 'old@example.test', include_exported: false });
+  assert.deepEqual(requests.filter(r => r.path === '/api/tasks').at(-1).query,
+    { page: '1', page_size: '20', q: 'new@example.test', status: '', show_exported: '1' });
+});
+
 for (const kind of ['rebind', 'rotate', 'cockpit', 'logout']) {
   test(`${kind} interrupted and archived history has safe actions`, async t => {
     const path = kind === 'rebind' ? '/api/tasks' : `/api/${kind}/tasks`;

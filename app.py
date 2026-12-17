@@ -3043,6 +3043,9 @@ class AppHandler(BaseHTTPRequestHandler):
             size = int((query.get("page_size") or ["20"])[0])
             search = (query.get("q") or [""])[0]
             status = (query.get("status") or [""])[0]
+            show_exported = (query.get("show_exported") or ["0"])[0]
+            if show_exported not in ("0", "1"):
+                raise ValueError()
             if page < 1 or not 1 <= size <= 100 or len(search) > 200 or status and status not in STATUSES:
                 raise ValueError()
             history = self._history()
@@ -3059,7 +3062,8 @@ class AppHandler(BaseHTTPRequestHandler):
                                 history.capture(manager, task_id)
                             except HistoryUnavailable:
                                 pass
-                result = history.page(kind, page=page, page_size=size, query=search, status=status)
+                result = history.page(kind, page=page, page_size=size, query=search, status=status,
+                                      include_exported=show_exported == "1")
             else:
                 rows = manager.list_tasks()
                 if search:
@@ -3264,6 +3268,34 @@ class AppHandler(BaseHTTPRequestHandler):
                 return self._post_routes(path)
 
     def _post_routes(self, path):
+        if path in ("/api/failed-accounts/export", "/api/failed-accounts/dismiss"):
+            history = self._history()
+            if history is None:
+                self._json(503, {"error": "任务历史服务未启用"})
+                return
+            try:
+                payload = json.loads(self._read_body().decode("utf-8"))
+                if not isinstance(payload, dict):
+                    raise ValueError()
+                with SUBMISSION_LOCK:
+                    if path.endswith("/export"):
+                        kind, query = payload.get("kind"), payload.get("q", "")
+                        include_exported = payload.get("include_exported", False)
+                        if (not isinstance(kind, str) or kind not in ("rebind", "rotate", "cockpit", "logout")
+                                or not isinstance(query, str) or len(query) > 200
+                                or not isinstance(include_exported, bool)):
+                            raise ValueError()
+                        result = history.prepare_failed_export(kind, query, include_exported)
+                    else:
+                        export_id = payload.get("export_id")
+                        if not isinstance(export_id, str) or not 1 <= len(export_id) <= 128:
+                            raise ValueError()
+                        result = history.dismiss_failed_export(export_id)
+                self._json(200, result)
+            except (ValueError, UnicodeError):
+                self._json(400, {"error": "失败账号导出参数无效或导出记录已过期。"})
+            return
+
         if path == "/api/totp":
             self._post_totp()
             return

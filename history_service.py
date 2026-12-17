@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import os
+import secrets
 from pathlib import Path
 import threading
 import time
@@ -18,6 +20,23 @@ _PRIVATE_FIELDS = frozenset({
 })
 _RESULT_FIELDS = ("new_secret", "cockpit_json")
 _WRITE_WARNING = "任务历史保存失败，请保留当前结果并检查数据目录。"
+
+
+def _failed_account(task, kind):
+    """Original account input, used only by the explicit failed-account export."""
+    if task.get("status") != "failed" or (kind == "rotate" and task.get("new_secret")):
+        return None
+    values = (task.get("old_email") if kind == "rebind" else task.get("email"),
+              task.get("password"), task.get("totp_secret"))
+    if any(not isinstance(value, str) or not value for value in values):
+        return None
+    return list(values)
+
+
+def _failed_fingerprint(task):
+    keys = ("status", "email", "old_email", "password", "totp_secret", "new_secret", "created", "started", "finished", "step", "message")
+    return hashlib.sha256(json.dumps([task.get(key) for key in keys], ensure_ascii=True,
+                                    sort_keys=True).encode("utf-8")).hexdigest()
 
 
 class HistoryUnavailable(RuntimeError):
@@ -80,6 +99,7 @@ class HistoryService:
         self._executing = set()
         self._unpersisted = set()
         self._persisted_state = {}
+        self._failed_exports = {}
         try:
             self.store = TaskHistoryStore(self.root)
             self.crypto = EncryptedStore(self.root / "keys")
@@ -218,7 +238,21 @@ class HistoryService:
             try:
                 summary = self._summary(snapshot, manager)
                 payload = {key: _result(snapshot[key]) for key in _RESULT_FIELDS if snapshot.get(key)}
-                protected = self.crypto._protect(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+                account = _failed_account(snapshot, kind)
+                if account is not None:
+                    # Kept separate from normal result reads/retry credentials.
+                    payload["failed_account"] = account
+                plain = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                previous = self.store.get(kind, task_id, include_payload=True)
+                protected = None
+                if previous is not None:
+                    try:
+                        if self.crypto._unprotect(previous["payload"]) == plain:
+                            protected = previous["payload"]
+                    except Exception:
+                        pass
+                if protected is None:
+                    protected = self.crypto._protect(plain)
                 saved = self.store.upsert(kind, task_id, summary, protected)
                 if saved:
                     self._persisted_state[(kind, task_id)] = (snapshot.get("status"), snapshot.get("finished"))
@@ -272,20 +306,113 @@ class HistoryService:
                 self._persisted_state.pop((kind, task_id), None)
             manager.order[:] = [task_id for task_id in manager.order if task_id not in evict]
 
-    def page(self, kind, page=1, page_size=20, query="", status=""):
+    def page(self, kind, page=1, page_size=20, query="", status="", include_exported=True):
         with self._lock:
-            result = self.store.page(kind, page, page_size, query, status)
+            result = self.store.page(kind, page, page_size, query, status, include_exported)
             manager = self._managers.get(kind)
             live = {}
             if manager is not None:
                 with manager.lock:
                     live = {row["id"]: dict(manager.tasks[row["id"]]) for row in result["tasks"]
                             if row["id"] in manager.tasks}
-            result["tasks"] = [self._public(kind, live.get(row["id"], row),
-                                            row["id"] not in live, manager)
+            result["tasks"] = [dict(self._public(kind, live.get(row["id"], row),
+                                            row["id"] not in live, manager), failed_exported=row.get("failed_exported", False))
                                for row in result["tasks"]]
             result["history_warning"] = result["warning"] = self.warning
             return result
+
+    def prepare_failed_export(self, kind, query="", include_exported=False):
+        with self._lock:
+            rows = []
+            page = 1
+            while True:
+                result = self.store.page(kind, page=page, page_size=100, query=query,
+                                         status="failed", include_exported=include_exported)
+                rows.extend(result["tasks"])
+                if page >= result["pages"]:
+                    break
+                page += 1
+            lines, seen, references = [], set(), []
+            skipped = duplicates = 0
+            manager = self._managers.get(kind)
+            for row in rows:
+                if (kind, row["id"]) in self._executing:
+                    skipped += 1
+                    continue
+                live = None
+                if manager is not None:
+                    with manager.lock:
+                        if row["id"] in manager.tasks:
+                            live = dict(manager.tasks[row["id"]])
+                if live is not None and live.get("status") != "failed":
+                    skipped += 1
+                    continue
+                snapshot = self.store.failed_snapshot(kind, row["id"])
+                if snapshot is None:
+                    skipped += 1
+                    continue
+                record, signature = snapshot
+                account = _failed_account(live, kind) if live is not None else None
+                if live is not None and account is None:
+                    skipped += 1
+                    continue
+                if account is None:
+                    try:
+                        payload = json.loads(self.crypto._unprotect(record["payload"]))
+                        account = payload.get("failed_account") if isinstance(payload, dict) else None
+                    except Exception:
+                        self._warn(manager)
+                        raise HistoryUnavailable("失败账号数据暂时无法解密，原数据已保留。") from None
+                if (not isinstance(account, list) or len(account) != 3
+                        or any(not isinstance(value, str) or not value or "----" in value
+                               or any(char in value for char in "\r\n\0") for value in account)):
+                    skipped += 1
+                    continue
+                line = "----".join(account)
+                if line.split("----") != account:
+                    skipped += 1
+                    continue
+                if line in seen:
+                    duplicates += 1
+                else:
+                    seen.add(line)
+                    lines.append(line)
+                references.append({"kind": kind, "id": row["id"], "signature": signature,
+                                   "live_fingerprint": _failed_fingerprint(live) if live is not None else None})
+            now = time.monotonic()
+            self._failed_exports = {key: value for key, value in self._failed_exports.items() if value["expires"] > now}
+            while len(self._failed_exports) >= 16:
+                self._failed_exports.pop(next(iter(self._failed_exports)))
+            export_id = secrets.token_urlsafe(24) if lines else ""
+            if export_id:
+                self._failed_exports[export_id] = {"expires": now + 900, "references": references}
+            return {"text": "\n".join(lines) + ("\n" if lines else ""),
+                    "filename": f"failed-accounts-{kind}.txt", "count": len(lines),
+                    "total_failed": len(rows), "skipped_count": skipped,
+                    "duplicate_count": duplicates, "export_id": export_id}
+
+    def dismiss_failed_export(self, export_id):
+        with self._lock:
+            pending = self._failed_exports.get(export_id)
+            if pending is None or pending["expires"] <= time.monotonic():
+                self._failed_exports.pop(export_id, None)
+                raise ValueError("导出记录已过期，请重新导出。")
+            references = []
+            for reference in pending["references"]:
+                if (reference["kind"], reference["id"]) in self._executing:
+                    continue
+                manager = self._managers.get(reference["kind"])
+                if manager is not None:
+                    with manager.lock:
+                        live = manager.tasks.get(reference["id"])
+                        if live is not None and (live.get("status") != "failed"
+                                                 or (reference["live_fingerprint"] is not None
+                                                     and _failed_fingerprint(live) != reference["live_fingerprint"])):
+                            continue
+                references.append(reference)
+            hidden = self.store.mark_failed_exported(references)
+            # Keep a short-lived receipt so an uncertain successful POST can be retried.
+            return {"hidden": hidden}
 
     def get_task(self, kind, task_id, include_payload=True):
         with self._lock:

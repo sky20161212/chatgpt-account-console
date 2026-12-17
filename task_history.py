@@ -8,6 +8,7 @@ encryption keys are handled by this module. Importable and usable as a CLI:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -85,6 +86,9 @@ class TaskHistoryStore:
             self._secure_files()
             connection = sqlite3.connect(self.path, timeout=30, check_same_thread=False)
             connection.row_factory = sqlite3.Row
+            connection.create_function("task_snapshot_signature", 2,
+                lambda summary, payload: hashlib.sha256(summary.encode("utf-8") + b"\0" + bytes(payload)).hexdigest(),
+                deterministic=True)
             if connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                 raise TaskHistoryError("Task history is damaged; original file preserved")
             version = connection.execute("PRAGMA user_version").fetchone()[0]
@@ -105,6 +109,9 @@ class TaskHistoryStore:
                 connection.execute("CREATE INDEX IF NOT EXISTS tasks_kind_status ON tasks(kind, status)")
                 connection.execute("""CREATE TABLE IF NOT EXISTS tombstones (
                     kind TEXT NOT NULL, id TEXT NOT NULL, deleted REAL NOT NULL,
+                    PRIMARY KEY (kind, id))""")
+                connection.execute("""CREATE TABLE IF NOT EXISTS failed_export_marks (
+                    kind TEXT NOT NULL, id TEXT NOT NULL, signature TEXT NOT NULL,
                     PRIMARY KEY (kind, id))""")
                 connection.execute("PRAGMA user_version=1")
             self._connection = connection
@@ -180,6 +187,10 @@ class TaskHistoryStore:
         with self._lock:
             db = self._db()
             with db:
+                db.execute("BEGIN IMMEDIATE")
+                previous = db.execute("SELECT summary,payload FROM tasks WHERE kind=? AND id=?", (kind, task_id)).fetchone()
+                if previous is not None and (previous["summary"] != encoded or bytes(previous["payload"]) != payload):
+                    db.execute("DELETE FROM failed_export_marks WHERE kind=? AND id=?", (kind, task_id))
                 # One statement makes the tombstone check atomic across connections.
                 cursor = db.execute("""INSERT INTO tasks
                     (kind,id,status,email,new_email,step,message,created,summary,payload)
@@ -206,6 +217,10 @@ class TaskHistoryStore:
             if row is None:
                 return None
             result = json.loads(row["summary"])
+            result["failed_exported"] = self._db().execute(
+                "SELECT 1 FROM failed_export_marks m JOIN tasks t ON m.kind=t.kind AND m.id=t.id "
+                "WHERE m.kind=? AND m.id=? AND m.signature=task_snapshot_signature(t.summary,t.payload)",
+                (kind, task_id)).fetchone() is not None
             if include_payload:
                 result["payload"] = bytes(row["payload"])
             return result
@@ -236,10 +251,14 @@ class TaskHistoryStore:
             values.extend([query] * 5)
         return " AND ".join(clauses), values
 
-    def page(self, kind, page=1, page_size=20, query="", status=""):
+    def page(self, kind, page=1, page_size=20, query="", status="", include_exported=True):
         page = _integer(page, "page", 1)
         page_size = _integer(page_size, "page size", 1, 100)
         where, values = self._where(kind, query, status)
+        if not isinstance(include_exported, bool):
+            raise ValueError("include_exported must be a boolean")
+        if not include_exported:
+            where += " AND NOT EXISTS (SELECT 1 FROM failed_export_marks m WHERE m.kind=tasks.kind AND m.id=tasks.id AND m.signature=task_snapshot_signature(tasks.summary,tasks.payload))"
         with self._lock:
             db = self._db()
             # Keep count, rows and statistics in one snapshot across processes.
@@ -248,7 +267,7 @@ class TaskHistoryStore:
                 total = db.execute("SELECT COUNT(*) FROM tasks WHERE " + where, values).fetchone()[0]
                 pages = max(1, (total + page_size - 1) // page_size)
                 page = min(page, pages)
-                rows = db.execute("SELECT summary FROM tasks WHERE " + where
+                rows = db.execute("SELECT summary, EXISTS(SELECT 1 FROM failed_export_marks m WHERE m.kind=tasks.kind AND m.id=tasks.id AND m.signature=task_snapshot_signature(tasks.summary,tasks.payload)) AS failed_exported FROM tasks WHERE " + where
                                   + " ORDER BY created DESC,rowid DESC LIMIT ? OFFSET ?",
                                   [*values, page_size, (page - 1) * page_size]).fetchall()
                 stats = dict.fromkeys(STATUSES, 0)
@@ -259,9 +278,49 @@ class TaskHistoryStore:
                 all_stats.update({row[0]: row[1] for row in db.execute(
                     "SELECT status,COUNT(*) FROM tasks WHERE kind=? GROUP BY status", (kind,))})
                 all_stats["total"] = sum(all_stats.values())
-            return {"tasks": [json.loads(row[0]) for row in rows], "total": total,
+            return {"tasks": [dict(json.loads(row[0]), failed_exported=bool(row[1])) for row in rows], "total": total,
                     "page": page, "page_size": page_size, "pages": pages, "stats": stats,
                     "all_stats": all_stats}
+
+    @staticmethod
+    def _record_signature(row):
+        return hashlib.sha256(row["summary"].encode("utf-8") + b"\0" + bytes(row["payload"])).hexdigest()
+
+    def record_signature(self, kind, task_id):
+        _identity(kind, task_id)
+        with self._lock:
+            row = self._db().execute("SELECT status,summary,payload FROM tasks WHERE kind=? AND id=?", (kind, task_id)).fetchone()
+            return self._record_signature(row) if row is not None and row["status"] == "failed" else None
+
+    def failed_snapshot(self, kind, task_id):
+        """Return the data and its receipt signature from one database read."""
+        _identity(kind, task_id)
+        with self._lock:
+            row = self._db().execute("SELECT summary,payload FROM tasks WHERE kind=? AND id=? AND status='failed'",
+                                     (kind, task_id)).fetchone()
+            if row is None:
+                return None
+            return dict(json.loads(row["summary"]), payload=bytes(row["payload"])), self._record_signature(row)
+
+    def mark_failed_exported(self, references):
+        """Hide only unchanged failed snapshots; keep their history and payload."""
+        for reference in references:
+            _identity(reference["kind"], reference["id"])
+        with self._lock:
+            db = self._db()
+            hidden = 0
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                for reference in references:
+                    key = reference["kind"], reference["id"]
+                    row = db.execute("SELECT status,summary,payload FROM tasks WHERE kind=? AND id=?", key).fetchone()
+                    if row is None or row["status"] != "failed" or self._record_signature(row) != reference["signature"]:
+                        continue
+                    db.execute("INSERT OR REPLACE INTO failed_export_marks(kind,id,signature) VALUES(?,?,?)",
+                               (*key, reference["signature"]))
+                    hidden += 1
+            self._secure_files()
+            return hidden
 
     def count(self, kind, query="", status=""):
         where, values = self._where(kind, query, status)
@@ -317,6 +376,7 @@ class TaskHistoryStore:
                     db.execute("INSERT OR IGNORE INTO tombstones(kind,id,deleted) VALUES(?,?,?)",
                                (kind, task_id, time.time()))
                     deleted += db.execute("DELETE FROM tasks WHERE kind=? AND id=?", (kind, task_id)).rowcount
+                    db.execute("DELETE FROM failed_export_marks WHERE kind=? AND id=?", (kind, task_id))
             self._secure_files()
             return deleted
 

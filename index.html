@@ -160,10 +160,13 @@ body {
 .badge.failed { background: var(--red-soft); color: var(--red); }
 .badge.interrupted { background: var(--amber-soft); color: var(--amber); }
 .history-toolbar { grid-column: 1/-1; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 14px 0; }
-.history-toolbar input { flex: 1 1 230px; min-width: 180px; min-height: 40px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; }
+.history-toolbar input[type="search"] { flex: 1 1 230px; min-width: 180px; min-height: 40px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; }
 .history-toolbar select { padding: 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface, white); color: inherit; }
+.history-export-toggle { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.history-export-toggle input { margin: 0; accent-color: var(--primary); }
 .panel .card .history-toolbar .btn.ghost::before { content: none; display: none; }
 .history-note { grid-column: 1/-1; width: 100%; margin: 0; }
+.history-toolbar > .feedback { width: 100%; }
 .submission-toast { position: fixed; z-index: 100; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(420px, calc(100vw - 40px)); box-sizing: border-box; padding: 22px 50px 22px 24px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface, white); color: var(--text); box-shadow: 0 12px 48px #0003; pointer-events: none; opacity: 1; transition: opacity .2s; overflow-wrap: anywhere; }
 .submission-toast[hidden] { display: none; }
 .submission-toast.error { border-color: var(--red); }
@@ -1235,8 +1238,15 @@ async function download(text, name) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = name;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  document.body.appendChild(a);
+  try {
+    if (!a.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }))) {
+      throw new Error('下载动作已取消，失败记录保留');
+    }
+  } finally {
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }
 function downloadBase64(b64, mime, name) {
   const bin = atob(b64);
@@ -2088,7 +2098,10 @@ const taskPages = {
   logout: ['/api/logout/tasks', renderLogout],
 };
 const taskHistory = Object.fromEntries(Object.keys(taskPages).map(kind => [kind,
-  { page: 1, pageSize: 20, q: '', status: '', revision: 0, tasks: [], searchTimer: null }]));
+  { page: 1, pageSize: 20, q: '', status: '', includeExported: false, pendingExport: null,
+    revision: 0, tasks: [], searchTimer: null }]));
+const failedExportTitle = '按当前搜索跨页导出失败账号，忽略状态筛选';
+let failedExportBusy = false;
 for (const kind of Object.keys(taskPages)) {
   const list = $(kind === 'rebind' ? 'taskList' : kind + 'TaskList');
   const toolbar = document.createElement('div');
@@ -2101,7 +2114,10 @@ for (const kind of Object.keys(taskPages)) {
     <button class="btn ghost" id="${kind}HistoryPrev">上一页</button>
     <span id="${kind}HistoryPage" aria-live="polite">第 1 页 · 共 0 条</span>
     <button class="btn ghost" id="${kind}HistoryNext">下一页</button>
+    <button class="btn ghost" id="${kind}HistoryExport" title="${failedExportTitle}">导出失败账号</button>
+    <label class="history-export-toggle"><input type="checkbox" id="${kind}HistoryShowExported">显示已导出失败</label>
     <button class="btn ghost" id="${kind}HistoryCleanup">清理已完成历史</button>
+    <p class="feedback history-note" id="${kind}HistoryExportFeedback" role="status"></p>
     <p class="feedback history-note" id="${kind}HistoryWarning" role="status"></p>
     <p class="feedback history-note" id="${kind}HistoryFeedback" role="status"></p>`;
   list.before(toolbar);
@@ -2116,12 +2132,14 @@ for (const kind of Object.keys(taskPages)) {
   $(kind + 'HistorySearch').addEventListener('input', event => { state.q = event.target.value.trim(); change(350); });
   $(kind + 'HistoryStatus').addEventListener('change', event => { state.status = event.target.value; change(); });
   $(kind + 'HistorySize').addEventListener('change', event => { state.pageSize = Number(event.target.value); change(); });
+  $(kind + 'HistoryShowExported').addEventListener('change', event => { state.includeExported = event.target.checked; change(); });
   for (const [suffix, delta] of [['Prev', -1], ['Next', 1]]) {
     $(kind + 'History' + suffix).addEventListener('click', () => {
       state.page = Math.max(1, state.page + delta); state.revision++;
       clearTimeout(state.searchTimer); scheduleActivePage();
     });
   }
+  $(kind + 'HistoryExport').addEventListener('click', () => exportFailedAccounts(kind));
   $(kind + 'HistoryCleanup').addEventListener('click', () => cleanupTaskHistory(kind));
 }
 function renderTaskHistory(kind, data) {
@@ -2136,6 +2154,59 @@ function renderTaskHistory(kind, data) {
   $(kind + 'HistoryWarning').textContent = [data.history_warning,
     kind !== 'rotate' ? data.recovery_warning : '', data.circuit_open ? '队列已暂停，请核实服务状态。' : ''].filter(Boolean).join(' ');
   taskPages[kind][1](data.tasks, data);
+}
+async function exportFailedAccounts(kind) {
+  if (failedExportBusy) return;
+  const state = taskHistory[kind];
+  const button = $(kind + 'HistoryExport');
+  const buttons = Object.keys(taskPages).map(page => $(page + 'HistoryExport'));
+  const report = (message, result) => {
+    feedback(kind + 'HistoryExportFeedback', message, result);
+    if (pageIsVisible(kind)) showSubmissionToast(message, result);
+  };
+  let startedDownload = Boolean(state.pendingExport);
+  failedExportBusy = true;
+  buttons.forEach(control => { control.disabled = true; });
+  feedback(kind + 'HistoryExportFeedback', state.pendingExport ? '正在收起已导出的失败记录…' : '正在生成失败账号文件…');
+  try {
+    if (!state.pendingExport) {
+      const { response, data } = await postJSON('/api/failed-accounts/export', {
+        kind, q: state.q, include_exported: state.includeExported,
+      });
+      if (!response.ok) throw new Error(data?.error || '无法生成文件');
+      if (!Number.isInteger(data?.count) || data.count < 0) throw new Error('服务返回的导出结果无效');
+      const details = [data.skipped_count > 0 ? `跳过 ${data.skipped_count} 条` : '',
+        data.duplicate_count > 0 ? `合并 ${data.duplicate_count} 条重复记录` : ''].filter(Boolean);
+      const suffix = details.length ? `（${details.join('，')}）` : '';
+      if (data.count === 0) {
+        report('没有可导出的失败账号' + suffix);
+        return;
+      }
+      if (typeof data.text !== 'string' || !data.text.trim() || typeof data.export_id !== 'string' || !data.export_id.trim()) {
+        throw new Error('服务返回的文件或收起凭据无效');
+      }
+      await download(data.text, typeof data.filename === 'string' && data.filename.trim() ? data.filename : '失败账号.txt');
+      state.pendingExport = { id: data.export_id, summary: `已开始下载 ${data.count} 条失败账号${suffix}` };
+      startedDownload = true;
+    }
+    const { id, summary } = state.pendingExport;
+    const { response, data } = await postJSON('/api/failed-accounts/dismiss', { export_id: id });
+    if (!response.ok || !Number.isInteger(data?.hidden) || data.hidden < 0) {
+      if ([400, 404, 410].includes(response.status)) state.pendingExport = null;
+      throw new Error(data?.error || '服务返回的收起结果无效');
+    }
+    state.pendingExport = null;
+    report(`${summary}，已收起 ${data.hidden} 条失败记录`, 'ok');
+    await refreshTaskPage(kind, true);
+  } catch (error) {
+    report(startedDownload ? `文件已开始下载，收起失败，可重试。${error.message}`
+      : `导出失败。${error.message}`, 'error');
+  } finally {
+    button.textContent = state.pendingExport ? '重试收起' : '导出失败账号';
+    button.title = state.pendingExport ? '重试收起本次已下载的失败记录' : failedExportTitle;
+    buttons.forEach(control => { control.disabled = false; });
+    failedExportBusy = false;
+  }
 }
 async function cleanupTaskHistory(kind) {
   const state = taskHistory[kind];
@@ -2197,6 +2268,7 @@ function refreshTaskPage(page, invalidate = false) {
   const state = taskHistory[page];
   const revision = state.revision;
   const query = new URLSearchParams({ page: state.page, page_size: state.pageSize, q: state.q, status: state.status });
+  if (state.includeExported) query.set('show_exported', '1');
   return visibleRequest(page, path + '?' + query, data => {
     if (revision === state.revision && Array.isArray(data.tasks)) renderTaskHistory(page, data);
   }, invalidate);

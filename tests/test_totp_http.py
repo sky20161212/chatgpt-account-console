@@ -65,14 +65,18 @@ class TOTPHTTPTests(unittest.TestCase):
         cls.addClassCleanup(cls.server.server_close)
         cls.addClassCleanup(cls.server.shutdown)
 
-    def request(self, payload=None, *, raw=None, headers=None, at=59.0, method="POST"):
+    def request(self, payload=None, *, raw=None, headers=None, at=59.0, method="POST", headers_only=False):
         request_headers = {"Authorization": self.auth, "Content-Type": "application/json"}
         request_headers.update(headers or {})
         body = json.dumps(payload) if raw is None else raw
+        if headers_only:
+            # Rejected headers must be answered before a body is sent. Sending
+            # into the closed Windows socket can race its rejection with a RST.
+            request_headers["Content-Length"] = str(len(body.encode("utf-8") if isinstance(body, str) else body))
         with patch.object(app, "time", SimpleNamespace(time=lambda: at)):
             client = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
             try:
-                client.request(method, "/api/totp", None if method == "GET" else body, request_headers)
+                client.request(method, "/api/totp", None if method == "GET" or headers_only else body, request_headers)
                 response = client.getresponse()
                 return response.status, dict(response.getheaders()), json.loads(response.read())
             finally:
@@ -159,7 +163,7 @@ class TOTPHTTPTests(unittest.TestCase):
                                   ({"Origin": "https://external.invalid"}, 403),
                                   ({"Sec-Fetch-Site": "cross-site"}, 403), ({"Content-Type": "text/plain"}, 415)):
             with self.subTest(headers=headers):
-                status, response_headers, body = self.request(payload, headers=headers)
+                status, response_headers, body = self.request(payload, headers=headers, headers_only=True)
                 self.assertEqual(status, expected)
                 self.assertEqual(response_headers["Cache-Control"], "no-store")
                 self.assertNotIn(RFC_SECRET, json.dumps(body))
