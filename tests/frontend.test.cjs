@@ -27,12 +27,14 @@ async function open(t, handlers = {}) {
   });
   await context.route('**/*', async route => {
     const request = route.request();
-    const path = new URL(request.url()).pathname;
+    const url = new URL(request.url());
+    const path = url.pathname;
     assert.equal(new URL(request.url()).origin, origin);
     if (path === '/') return route.fulfill({ contentType: 'text/html;charset=utf-8', body: html });
     const body = request.postDataJSON();
-    requests.push({ path, method: request.method(), body });
-    const result = await handlers[path]?.(body);
+    const query = Object.fromEntries(url.searchParams);
+    requests.push({ path, method: request.method(), body, query });
+    const result = await handlers[path]?.(body, query);
     await route.fulfill({ status: result?.status ?? 200, json: result?.data ?? { tasks: [] } });
   });
   const page = await context.newPage();
@@ -132,6 +134,8 @@ for (const status of [429, 503]) {
     await page.locator('#lPasteBtn').click();
     await page.locator('#batchConfirm').click();
     await until(page, '#lPasteFeedback', message);
+    await until(page, '#submissionToastMessage', message);
+    assert.equal(await page.locator('#submissionToast').isVisible(), true);
     assert.equal(await page.locator('#lTextarea').inputValue(), draft);
     assert.equal(await page.locator('#lPasteBtn').isDisabled(), false);
     assert.equal(requests.filter(request => request.path === '/api/logout/submit_batch').length, 1);
@@ -140,7 +144,7 @@ for (const status of [429, 503]) {
 
 test('reuse 2FA results fills export draft with latest successful key without submitting', async t => {
   const { page, requests } = await open(t, {
-    '/api/rotate/tasks': () => ({ data: { tasks: [
+    '/api/rotate/reuse-candidates': () => ({ data: { tasks: [
       { id: 'old', email: 'one@example.test', status: 'success', created: 1 },
       { id: 'new', email: 'one@example.test', status: 'success', created: 2 },
       { id: 'pending', email: 'two@example.test', status: 'pending_activation', created: 3 },
@@ -155,6 +159,8 @@ test('reuse 2FA results fills export draft with latest successful key without su
   assert.equal(await page.locator('#cTextarea').inputValue(), 'one@example.test----fixture-password----NEW-FIXTURE-KEY');
   assert.deepEqual(requests.filter(request => request.path === '/api/task/credentials').map(request => request.body.task_id).sort(), ['new', 'restored']);
   assert.equal(requests.some(request => request.path === '/api/cockpit/submit' || request.path === '/api/cockpit/submit_batch'), false);
+  assert.equal(requests.some(request => request.path === '/api/rotate/tasks'), false);
+  assert.equal(requests.filter(request => request.path === '/api/rotate/reuse-candidates').length, 1);
 });
 
 test('TXT preview shows original line numbers and sends explicit reception modes', async t => {
@@ -319,4 +325,186 @@ test('rebind and recovered 2FA credentials are fetched only after a copy click',
     { kind: 'rebind', task_id: 'rebound' },
     { kind: 'rotate', task_id: 'pending' },
   ]);
+});
+
+test('history pagination uses filtered totals and resets page for search, status and size', async t => {
+  const { page, requests } = await open(t, {
+    '/api/tasks': (_, query) => ({ data: {
+      tasks: [{ id: 'page-' + query.page, status: 'success', old_email: 'match@example.test', new_email: 'next@example.test' }],
+      page: Number(query.page), page_size: Number(query.page_size), pages: 3, total: 57,
+      stats: { total: 57, success: 44, failed: 12, interrupted: 1 }, history_warning: '历史存储暂不可写，原记录已保留',
+    } }),
+  });
+  await until(page, '#rebindHistoryPage', '共 57 条');
+  assert.equal(await page.locator('#rebindStats .stat.total .num').textContent(), '57');
+  assert.equal(await page.locator('#rebindStats .stat.success .num').textContent(), '44');
+  await until(page, '#rebindHistoryWarning', '原记录已保留');
+  assert.equal(await page.locator('#rebindHistoryPrev').isDisabled(), true);
+  await page.locator('#rebindHistoryNext').click();
+  await until(page, '#rebindHistoryPage', '第 2 /');
+  await page.locator('#rebindHistorySearch').fill('match@example.test');
+  await page.waitForFunction(() => document.querySelector('#rebindHistoryPage').textContent.includes('第 1 /'));
+  assert.deepEqual(requests.filter(r => r.path === '/api/tasks').at(-1).query,
+    { page: '1', page_size: '20', q: 'match@example.test', status: '' });
+  await page.locator('#rebindHistoryNext').click();
+  await until(page, '#rebindHistoryPage', '第 2 /');
+  await page.locator('#rebindHistoryStatus').selectOption('success');
+  await until(page, '#rebindHistoryPage', '第 1 /');
+  await page.locator('#rebindHistoryNext').click();
+  await until(page, '#rebindHistoryPage', '第 2 /');
+  await page.locator('#rebindHistorySize').selectOption('50');
+  await until(page, '#rebindHistoryPage', '第 1 /');
+  assert.deepEqual(requests.filter(r => r.path === '/api/tasks').at(-1).query,
+    { page: '1', page_size: '50', q: 'match@example.test', status: 'success' });
+});
+
+test('history search debounces input and ignores an old response after a new filter', async t => {
+  const old = deferred();
+  const { page, requests } = await open(t, {
+    '/api/tasks': (_, query) => !query.q ? old.promise : ({ data: { tasks: [
+      { id: 'new-match', old_email: query.q, new_email: 'next@example.test', status: 'queued' },
+    ], total: 1, page: 1, pages: 1 } }),
+  });
+  await page.locator('#rebindHistorySearch').fill('first');
+  await page.waitForTimeout(150);
+  await page.locator('#rebindHistorySearch').fill('latest@example.test');
+  await page.waitForTimeout(150);
+  assert.equal(requests.filter(r => r.path === '/api/tasks').length, 1);
+  await until(page, '#taskList', 'latest@example.test');
+  old.resolve({ data: { tasks: [{ id: 'stale', status: 'queued', old_email: 'stale@example.test' }], total: 999 } });
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator('#taskList [data-id="stale"]').count(), 0);
+  await until(page, '#rebindHistoryPage', '共 1 条');
+  assert.deepEqual(requests.filter(r => r.path === '/api/tasks').map(r => r.query.q), ['', 'latest@example.test']);
+});
+
+for (const kind of ['rebind', 'rotate', 'cockpit', 'logout']) {
+  test(`${kind} interrupted and archived history has safe actions`, async t => {
+    const path = kind === 'rebind' ? '/api/tasks' : `/api/${kind}/tasks`;
+    const listId = kind === 'rebind' ? 'taskList' : kind + 'TaskList';
+    const { page, requests } = await open(t, {
+      [path]: () => ({ data: { tasks: [
+        { id: 'interrupted', status: 'interrupted', archived: true, can_retry: false, email: 'interrupted@example.test' },
+        { id: 'archived-failed', status: 'failed', archived: true, can_retry: false, email: 'failed@example.test' },
+        { id: 'no-result', status: 'success', archived: true, has_credentials: false, has_result: false, has_secret: false },
+      ], total: 3, page: 1, pages: 1, stats: { total: 3, interrupted: 1, failed: 1, success: 1 } } }),
+    });
+    if (kind !== 'rebind') await page.locator(`.tab[data-tab="${kind}"]`).click();
+    await until(page, '#' + listId, '上次运行已中断');
+    assert.equal(await page.locator(`#${listId} [data-id="interrupted"] .badge`).textContent(), '待确认');
+    assert.equal(await page.locator(`#${listId} button`).count(), 0);
+    await until(page, '#' + listId, '历史记录未保留重试凭据');
+    assert.equal(requests.some(r => r.path.endsWith('/retry') || r.path === '/api/task/credentials'), false);
+  });
+}
+
+test('cleanup cancellation makes no mutation and confirmation sends only preview IDs', async t => {
+  let cleaned = false;
+  const { page, requests } = await open(t, {
+    '/api/logout/tasks': (_, query) => ({ data: {
+      tasks: [{ id: 'still-active', status: 'running', email: 'active@example.test' }],
+      page: cleaned ? 1 : Number(query.page), pages: 2, total: cleaned ? 1 : 25,
+    } }),
+    '/api/history/cleanup-preview': () => ({ data: { ids: ['done-before-preview'], count: 1, total: 1, limit: 500 } }),
+    '/api/history/cleanup': body => { assert.deepEqual(body, { kind: 'logout', ids: ['done-before-preview'] }); cleaned = true; return { data: { deleted: 1, protected: 0 } }; },
+  });
+  await page.locator('.tab[data-tab="logout"]').click();
+  await until(page, '#logoutHistoryPage', '共 25 条');
+  await page.locator('#logoutHistorySearch').fill('done');
+  await page.waitForFunction(() => taskHistory.logout.q === 'done');
+  await page.waitForTimeout(400);
+  await page.locator('#logoutHistoryStatus').selectOption('success');
+  await page.waitForTimeout(50);
+  await page.locator('#logoutHistoryNext').click();
+  await until(page, '#logoutHistoryPage', '第 2 /');
+  page.once('dialog', async dialog => {
+    assert.match(dialog.message(), /将删除 1 条历史/);
+    assert.match(dialog.message(), /不影响活动任务、待确认任务与已下载文件/);
+    await dialog.dismiss();
+  });
+  await page.locator('#logoutHistoryCleanup').click();
+  await until(page, '#logoutHistoryFeedback', '已取消清理');
+  assert.equal(requests.some(r => r.path === '/api/history/cleanup'), false);
+  assert.deepEqual(requests.find(r => r.path === '/api/history/cleanup-preview').query,
+    { kind: 'logout', q: 'done', status: 'success' });
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#logoutHistoryCleanup').click();
+  await until(page, '#logoutHistoryFeedback', '已清理 1 条');
+  await until(page, '#logoutHistoryPage', '第 1 /');
+  assert.equal(requests.filter(r => r.path === '/api/logout/tasks').at(-1).query.page, '2');
+  assert.equal(await page.locator('#logoutHistorySearch').inputValue(), 'done');
+  assert.equal(await page.locator('#logoutHistoryStatus').inputValue(), 'success');
+  await until(page, '#logoutTaskList', 'active@example.test');
+});
+
+test('empty or failed cleanup retains current history filters and page', async t => {
+  let fail = false;
+  let mutate = false;
+  const { page, requests } = await open(t, {
+    '/api/tasks': (_, query) => ({ data: { tasks: [], page: Number(query.page), total: 30, pages: 2 } }),
+    '/api/history/cleanup-preview': () => mutate ? { data: { ids: ['done'], count: 1, total: 1 } } : fail
+      ? { status: 500, data: { error: '历史存储只读' } }
+      : { data: { ids: [], count: 0, total: 0, limit: 500 } },
+    '/api/history/cleanup': () => ({ status: 500, data: { error: '清理写入失败' } }),
+  });
+  await until(page, '#rebindHistoryPage', '共 30 条');
+  await page.locator('#rebindHistoryNext').click();
+  await until(page, '#rebindHistoryPage', '第 2 /');
+  await page.locator('#rebindHistoryCleanup').click();
+  await until(page, '#rebindHistoryFeedback', '没有可清理');
+  fail = true;
+  await page.locator('#rebindHistoryCleanup').click();
+  await until(page, '#rebindHistoryFeedback', '历史存储只读');
+  await until(page, '#rebindHistoryPage', '第 2 /');
+  assert.equal(requests.some(r => r.path === '/api/history/cleanup'), false);
+  mutate = true;
+  const reads = requests.filter(r => r.path === '/api/tasks').length;
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#rebindHistoryCleanup').click();
+  await until(page, '#rebindHistoryFeedback', '清理写入失败');
+  await until(page, '#rebindHistoryPage', '第 2 /');
+  assert.equal(requests.filter(r => r.path === '/api/tasks').length, reads);
+  assert.equal(await page.locator('#rebindHistoryCleanup').isDisabled(), false);
+});
+
+test('single account submission feedback is centered without moving focus', async t => {
+  const { page, requests } = await open(t, {
+    '/api/rotate/submit': () => ({ data: { task_id: 'created-task' } }),
+  });
+  await page.locator('.tab[data-tab="rotate"]').click();
+  await page.locator('#r_email').fill('demo@example.test');
+  await page.locator('#r_password').fill('private-fixture-password');
+  await page.locator('#r_totp').fill('PRIVATE-FIXTURE-KEY');
+  await page.locator('#rSubmitBtn').click();
+  await until(page, '#submissionToastMessage', '已提交');
+  const position = await page.locator('#submissionToast').evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, width: innerWidth, height: innerHeight };
+  });
+  assert.ok(Math.abs(position.x - position.width / 2) < 1);
+  assert.ok(Math.abs(position.y - position.height / 2) < 1);
+  assert.doesNotMatch(await page.locator('#submissionToast').textContent(), /private-fixture-password|PRIVATE-FIXTURE-KEY/);
+  assert.equal(requests.filter(r => r.path === '/api/rotate/submit').length, 1);
+  await page.locator('#r_email').focus();
+  await page.evaluate(() => feedback('rFeedback', '已提交另一个任务', 'ok'));
+  assert.equal(await page.locator('#r_email').evaluate(el => el === document.activeElement), true);
+  await page.waitForTimeout(3300);
+  assert.equal(await page.locator('#submissionToast').isVisible(), false);
+});
+
+test('a newer centered failure survives the previous success timer and closes manually', async t => {
+  const { page } = await open(t);
+  await page.evaluate(() => feedback('feedback', '旧的成功提示', 'ok'));
+  await page.waitForTimeout(1900);
+  await page.evaluate(() => feedback('feedback', '新的提交失败提示', 'error'));
+  await page.waitForTimeout(1500);
+  await until(page, '#submissionToastMessage', '新的提交失败提示');
+  assert.equal(await page.locator('#submissionToast').isVisible(), true);
+  await page.locator('#submissionToastClose').click();
+  assert.equal(await page.locator('#submissionToast').isVisible(), false);
+  await page.evaluate(() => feedback('feedback', '下一条成功提示', 'ok'));
+  await upload(page, 'fileInput', 'old@example.test----password----KEY----new@example.test');
+  await page.locator('#batchDialog').waitFor({ state: 'visible' });
+  assert.equal(await page.locator('#batchDialog').isVisible(), true);
+  assert.equal(await page.locator('#submissionToast').isVisible(), false);
 });

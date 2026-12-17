@@ -18,7 +18,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=wheels /wheels /wheels
 RUN python -m pip install --no-cache-dir --no-index --find-links=/wheels /wheels/*.whl && rm -rf /wheels
 WORKDIR /app
-COPY app.py lan_access.py task_pool.py config_store.py mail_bridge.py recovery_store.py index.html config.example.json requirements.txt LICENSE ./
+COPY app.py lan_access.py task_pool.py config_store.py task_history.py history_service.py mail_bridge.py recovery_store.py index.html config.example.json requirements.txt LICENSE ./
 COPY extras/ ./extras/
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PYTHONUTF8=1 \
     CONSOLE_HOST=0.0.0.0 CONSOLE_PORT=8000 CONSOLE_DATA_DIR=/data

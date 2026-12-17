@@ -19,6 +19,48 @@ def basic_auth(username, password):
     return "Basic " + token.decode("ascii")
 
 
+def verify_local(port, expected_text=()):
+    """Read-only checks for the explicitly loopback-only, unauthenticated mode."""
+    def read(path):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+        try:
+            connection.request("GET", path)
+            response = connection.getresponse()
+            if response.status != 200:
+                raise ValueError(f"GET {path} returned {response.status}")
+            return response.read().decode("utf-8")
+        finally:
+            connection.close()
+    if json.loads(read("/healthz")) != {"status": "ok"}:
+        raise ValueError("Unexpected health response")
+    html = read("/")
+    if any(value not in html for value in expected_text):
+        raise ValueError("Expected application content was absent")
+    report = json.loads(read("/api/doctor?egress=0"))
+    if report.get("error") or any(check.get("id") == "egress" for check in report.get("checks", [])):
+        raise ValueError("Offline runtime diagnostics failed")
+    print("Local health, application content and offline runtime diagnostics passed.")
+
+
+def verify_idle(port):
+    """Only read redacted task states. Refuse maintenance while work is active."""
+    active = 0
+    for route in ("tasks", "rotate/tasks", "cockpit/tasks", "logout/tasks"):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+        try:
+            connection.request("GET", "/api/" + route)
+            response = connection.getresponse()
+            if response.status != 200:
+                raise ValueError("Cannot confirm local service idle")
+            tasks = json.loads(response.read())["tasks"]
+            active += sum(task.get("status") in ("queued", "running") for task in tasks)
+        finally:
+            connection.close()
+    if active:
+        raise ValueError(f"Service still has {active} running or queued tasks")
+    print("All four task queues are idle.")
+
+
 def verify(port, username, password, health_path="/healthz", private_path="/"):
     """Verify Basic auth, Host/Origin rejection, and a minimal health response."""
     def check(path, expected_status, *, read_health=False, **headers):
@@ -49,12 +91,13 @@ def verify(port, username, password, health_path="/healthz", private_path="/"):
     check(private_path, 403, Origin="https://untrusted.invalid", Authorization=credentials)
 
 
-def verify_container(image, platform=None):
+def verify_container(image, platform=None, with_history=False):
     """Start only owned containers, exercise synthetic config/recovery, then remove them."""
     identity = "console-smoke-" + secrets.token_hex(6)
     password = secrets.token_urlsafe(32)
     volume = identity + "-data"
     containers = [identity + "-first", identity + "-restart"]
+    history_task_id = None
 
     def docker(*args, check=True):
         return subprocess.run(["docker", *args], check=check, capture_output=True,
@@ -107,12 +150,42 @@ def verify_container(image, platform=None):
                            "from recovery_store import EncryptedStore; "
                            "s=EncryptedStore('/data/smoke-recovery'); s.write('a'*12, {'fixture':'offline-only'}); "
                            "print('Native dependencies verified on',platform.machine())")
+                    if with_history:
+                        # Missing credentials fail validation before any upstream
+                        # operation. This exercises production history hooks.
+                        history_task_id = request(port, "/api/rotate/submit", {})["task_id"]
+                        deadline = time.monotonic() + 30
+                        while True:
+                            page = request(port, "/api/rotate/tasks?q=" + history_task_id)
+                            if page["tasks"] and page["tasks"][0]["status"] == "failed":
+                                break
+                            if time.monotonic() >= deadline:
+                                raise RuntimeError("Synthetic validation task did not finish")
+                            time.sleep(.2)
+                        # A saved queued record without an executor simulates an
+                        # abrupt stop. It must remain unexecuted after restart.
+                        docker("exec", name, "python", "-c",
+                               "from task_history import TaskHistoryStore; from recovery_store import EncryptedStore; "
+                               "s=TaskHistoryStore('/data/work/history'); "
+                               "c=EncryptedStore('/data/work/history/keys'); "
+                               "s.upsert('logout','smoke-interrupted',{'status':'queued','email':'fixture@example.invalid','created':1},c._protect(b'{}')); s.close()")
                 else:
                     if request(port, "/api/config").get("delay_min_seconds") != 7:
                         raise RuntimeError("Settings did not survive restart")
                     docker("exec", name, "python", "-c",
                            "from recovery_store import EncryptedStore; "
                            "assert EncryptedStore('/data/smoke-recovery').read('a'*12)=={'fixture':'offline-only'}")
+                    if with_history:
+                        page = request(port, "/api/rotate/tasks?q=" + history_task_id)
+                        if page["total"] != 1 or page["tasks"][0]["status"] != "failed" or not page["tasks"][0]["archived"]:
+                            raise RuntimeError("History did not survive restart")
+                        interrupted = request(port, "/api/logout/tasks?status=interrupted&q=smoke-interrupted")
+                        if interrupted["total"] != 1 or request(port, "/api/config")["scheduler"]["queued"] != 0:
+                            raise RuntimeError("Interrupted history was not preserved without replay")
+                        preview = request(port, "/api/history/cleanup-preview?kind=rotate&q=" + history_task_id)
+                        cleared = request(port, "/api/history/cleanup", {"kind": "rotate", "ids": preview["ids"]})
+                        if cleared["deleted"] != 1 or request(port, "/api/rotate/tasks?q=" + history_task_id)["total"]:
+                            raise RuntimeError("History cleanup did not remove the selected completed record")
                 if request(port, "/api/doctor?egress=0").get("ok") is False:
                     raise RuntimeError("Offline environment check failed")
                 docker("stop", "--time", "30", name)
@@ -136,6 +209,10 @@ def main():
     target.add_argument("--port", type=int, help="Loopback HTTP port")
     target.add_argument("--image", help="Local Docker image to verify, using only synthetic data")
     parser.add_argument("--platform", help="Optional Docker target platform")
+    parser.add_argument("--with-history", action="store_true", help="Check history persistence, interrupted state and protected cleanup")
+    parser.add_argument("--local-no-auth", action="store_true", help="Verify an existing loopback-only local installation")
+    parser.add_argument("--assert-idle", action="store_true", help="Refuse maintenance when the local service has running or queued tasks")
+    parser.add_argument("--expect-text", action="append", default=[], help="Expected string in the local homepage")
     parser.add_argument("--username", default="admin")
     parser.add_argument("--password-env", default="CONSOLE_SMOKE_PASSWORD")
     parser.add_argument("--health-path", default="/healthz")
@@ -143,9 +220,21 @@ def main():
     args = parser.parse_args()
     if args.image:
         try:
-            verify_container(args.image, args.platform)
+            verify_container(args.image, args.platform, args.with_history)
         except Exception as exc:
             parser.exit(1, f"Container checks failed: {exc}\n")
+        return
+    if args.assert_idle:
+        try:
+            verify_idle(args.port)
+        except (ValueError, OSError, http.client.HTTPException) as exc:
+            parser.exit(1, f"Idle check failed: {exc}\n")
+        return
+    if args.local_no_auth:
+        try:
+            verify_local(args.port, args.expect_text)
+        except (ValueError, OSError, http.client.HTTPException) as exc:
+            parser.exit(1, f"Local checks failed: {exc}\n")
         return
     password = os.environ.get(args.password_env)
     if not password:

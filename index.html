@@ -152,6 +152,18 @@ body {
 .badge.running::before { animation: pulse 1.2s infinite; }
 .badge.success { background: var(--green-soft); color: var(--green); }
 .badge.failed { background: var(--red-soft); color: var(--red); }
+.badge.interrupted { background: var(--amber-soft); color: var(--amber); }
+.history-toolbar { grid-column: 1/-1; display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 14px 0; }
+.history-toolbar input { flex: 1 1 230px; min-width: 180px; min-height: 40px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--text); font: inherit; }
+.history-toolbar select { padding: 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface, white); color: inherit; }
+.panel .card .history-toolbar .btn.ghost::before { content: none; display: none; }
+.history-note { grid-column: 1/-1; width: 100%; margin: 0; }
+.submission-toast { position: fixed; z-index: 100; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(420px, calc(100vw - 40px)); box-sizing: border-box; padding: 22px 50px 22px 24px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface, white); color: var(--text); box-shadow: 0 12px 48px #0003; pointer-events: none; opacity: 1; transition: opacity .2s; overflow-wrap: anywhere; }
+.submission-toast[hidden] { display: none; }
+.submission-toast.error { border-color: var(--red); }
+.submission-toast.ok { border-color: var(--green); }
+.submission-toast.closing { opacity: 0; }
+.submission-toast button { position: absolute; right: 12px; top: 12px; border: 0; background: transparent; color: inherit; cursor: pointer; padding: 5px; pointer-events: auto; }
 .badge.awaiting_code { background: var(--violet-soft); color: var(--violet); }
 .badge.awaiting_code::before { animation: pulse 1.2s infinite; }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .3; } }
@@ -874,6 +886,10 @@ body:before{content:"";position:fixed;inset:0 auto 0 0;width:var(--side);border-
   </form>
 </dialog>
 
+<div class="submission-toast" id="submissionToast" role="status" aria-live="polite" aria-atomic="true" hidden>
+  <span id="submissionToastMessage"></span>
+  <button type="button" id="submissionToastClose" aria-label="关闭提示">✕</button>
+</div>
 <script>
 const $ = (id) => document.getElementById(id);
 let timer = null;
@@ -897,22 +913,31 @@ document.querySelectorAll('.tab').forEach(tab => {
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
-const BADGE = { queued: '排队中', running: '运行中', success: '成功', failed: '失败', awaiting_code: '待填码', pending_activation: '待确认' };
+const BADGE = { queued: '排队中', running: '运行中', success: '成功', failed: '失败', cancelled: '已取消', awaiting_code: '待填码', pending_activation: '待确认', interrupted: '待确认' };
 function badge(status) {
   return `<span class="badge ${esc(status === 'pending_activation' ? 'awaiting_code' : status)}">${esc(BADGE[status] || status)}</span>`;
 }
-function renderStats(el, tasks) {
-  const c = { total: tasks.length, running: 0, queued: 0, success: 0, failed: 0, awaiting_code: 0, pending_activation: 0 };
+function renderStats(el, tasks, data = {}) {
+  const c = { total: tasks.length, running: 0, queued: 0, success: 0, failed: 0, cancelled: 0, awaiting_code: 0, pending_activation: 0, interrupted: 0 };
   tasks.forEach(t => { if (c[t.status] !== undefined) c[t.status]++; });
+  Object.keys(c).forEach(key => { if (Number.isFinite(data.stats?.[key])) c[key] = data.stats[key]; });
+  if (Number.isFinite(data.total)) c.total = data.total;
   el.innerHTML = `
     <div class="stat total"><div class="num">${c.total}</div><div class="lbl">总计</div></div>
     <div class="stat running"><div class="num">${c.running}</div><div class="lbl">运行中</div></div>
     <div class="stat queued"><div class="num">${c.queued}</div><div class="lbl">排队</div></div>
     <div class="stat awaiting_code"><div class="num">${c.awaiting_code}</div><div class="lbl">待填码</div></div>
-    ${el.id === 'rotateStats' ? `<div class="stat awaiting_code"><div class="num">${c.pending_activation}</div><div class="lbl">待确认</div></div>` : ''}
+    <div class="stat awaiting_code"><div class="num">${c.pending_activation + c.interrupted}</div><div class="lbl">待确认</div></div>
     <div class="stat success"><div class="num">${c.success}</div><div class="lbl">成功</div></div>
-    <div class="stat failed"><div class="num">${c.failed}</div><div class="lbl">失败</div></div>`;
+    <div class="stat failed"><div class="num">${c.failed}</div><div class="lbl">失败</div></div>
+    <div class="stat"><div class="num">${c.cancelled}</div><div class="lbl">已取消</div></div>`;
 }
+function taskHistoryDetail(t) {
+  if (t.status === 'interrupted') return `${t.message || ''} 上次运行已中断，请核实实际结果后再手动提交；此记录不可重试。`.trim();
+  if (t.archived && t.status === 'failed') return `${t.message || '失败'} 历史记录未保留重试凭据，请重新填写账号提交。`;
+  return '';
+}
+function canRetryTask(t) { return t.status === 'failed' && !t.archived && t.can_retry !== false; }
 function sourceLines(text) {
   return text.split(/\r\n|\r|\n/).map(line => line.trim());
 }
@@ -922,10 +947,37 @@ function ignoredLine(line = '') {
 function isEmail(text) {
   return /^[^\s@]+@[^\s@]+$/.test(text || '');
 }
+let toastTimer = null;
+let toastRevision = 0;
+function closeSubmissionToast() {
+  clearTimeout(toastTimer);
+  toastRevision++;
+  $('submissionToast').hidden = true;
+}
+function showSubmissionToast(message, state = '') {
+  if (!message || $('batchDialog').open) return;
+  clearTimeout(toastTimer);
+  const revision = ++toastRevision;
+  const toast = $('submissionToast');
+  $('submissionToastMessage').textContent = message;
+  toast.className = 'submission-toast' + (state ? ' ' + state : '');
+  toast.hidden = false;
+  if (state !== 'error') toastTimer = setTimeout(() => {
+    if (revision !== toastRevision) return;
+    toast.classList.add('closing');
+    toastTimer = setTimeout(() => { if (revision === toastRevision) toast.hidden = true; }, 200);
+  }, 3000);
+}
+$('submissionToastClose').addEventListener('click', closeSubmissionToast);
+const submissionFeedbackIds = new Set(['feedback', 'pairedFeedback', 'rFeedback', 'rPasteFeedback', 'cFeedback', 'cPasteFeedback', 'lFeedback', 'lPasteFeedback']);
 function feedback(id, message, state = '') {
   const el = $(id);
   el.textContent = message;
   el.className = state ? `feedback ${state}` : 'feedback';
+  if (submissionFeedbackIds.has(id)) {
+    el.hidden = true;
+    showSubmissionToast(message, state);
+  }
 }
 async function postJSON(path, payload) {
   let response;
@@ -971,6 +1023,7 @@ async function withBatch(feedbackId, operation) {
   }
 }
 function previewBatch({ title, summary, rows, confirmLabel = '确认提交', canSubmit = true }) {
+  closeSubmissionToast();
   const dialog = $('batchDialog');
   $('batchTitle').textContent = title;
   $('batchSummary').textContent = summary;
@@ -1029,9 +1082,9 @@ const codeActions = new Set();
 function setCodeBusy(input, busy) {
   input?.closest('.code-input-row').querySelectorAll('button').forEach(btn => { btn.disabled = busy; });
 }
-function renderRebind(tasks) {
+function renderRebind(tasks, data = {}) {
   const list = $('taskList');
-  renderStats($('rebindStats'), tasks);
+  renderStats($('rebindStats'), tasks, data);
   if (!tasks.length) { list.innerHTML = '<div class="empty">还没有任务</div>'; return; }
   list.querySelector('.empty')?.remove();
   const priorRows = new Map([...list.children].map(row => [row.dataset.id, row]));
@@ -1058,12 +1111,13 @@ function renderRebind(tasks) {
       detail = t.message || '失败';
       cls = 'err';
     }
+    if (taskHistoryDetail(t)) { detail = taskHistoryDetail(t); cls = 'await'; }
     if (t.raw_code && (cls === 'await' || cls === 'err')) detail += `（原错误码：${t.raw_code}）`;
     const hasCredentials = status === 'success' && t.has_credentials;
-    const variant = `${status}:${Boolean(hasCredentials)}`;
+    const variant = `${status}:${Boolean(hasCredentials)}:${Boolean(t.archived)}`;
     if (row.dataset.variant !== variant) {
       let extra = '';
-      if (status === 'awaiting_code') {
+      if (status === 'awaiting_code' && !t.archived) {
         extra = `
           <div class="code-input-row">
             <input type="text" maxlength="12" placeholder="验证码（4-12 位，可回车提交）" id="code_${esc(t.id)}" inputmode="text">
@@ -1159,25 +1213,24 @@ async function submitRebind() {
     new_refresh_token: $('refresh_token').value.trim(),
     mail_mode: mailMode,
   };
-  const fb = $('feedback');
   if (!payload.old_email || !payload.password || !payload.totp_secret || !payload.new_email) {
-    fb.textContent = '请填写旧邮箱/密码/TOTP/新邮箱'; fb.classList.add('error'); return;
+    feedback('feedback', '请填写旧邮箱/密码/TOTP/新邮箱', 'error'); return;
   }
   if (mailMode === 'auto' && (!payload.new_client_id || !payload.new_refresh_token)) {
-    fb.textContent = '自动接码模式需要填写新邮箱 clientId 和 refreshToken'; fb.classList.add('error'); return;
+    feedback('feedback', '自动接码模式需要填写新邮箱 clientId 和 refreshToken', 'error'); return;
   }
-  fb.textContent = '提交中...'; fb.classList.remove('error');
+  feedback('feedback', '提交中...');
   const btn = $('submitBtn'); btn.disabled = true;
   try {
     const r = await fetch('/api/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     if (r.ok) {
-      fb.textContent = '已提交,任务进入队列'; fb.classList.add('ok');
+      feedback('feedback', '已提交,任务进入队列', 'ok');
       $('old_email').value = ''; $('password').value = ''; $('totp').value = '';
       refreshRebind();
     } else {
-      const e = await r.json(); fb.textContent = e.error || '提交失败'; fb.classList.add('error');
+      const e = await r.json(); feedback('feedback', e.error || '提交失败', 'error');
     }
-  } catch (e) { fb.textContent = '网络错误'; fb.classList.add('error'); }
+  } catch (e) { feedback('feedback', '网络错误', 'error'); }
   finally { btn.disabled = false; }
 }
 
@@ -1305,9 +1358,9 @@ registerFileImport('importBtn', 'fileInput', 'filePreviewBtn', file => withBatch
 }));
 
 /* ============ 2FA 更换 ============ */
-function renderRotate(tasks, data) {
+function renderRotate(tasks, data = {}) {
   const list = $('rotateTaskList');
-  renderStats($('rotateStats'), tasks);
+  renderStats($('rotateStats'), tasks, data);
   $('rotateRecoveryWarning').textContent = data.recovery_warning || tasks.find(t => t.recovery_warning)?.recovery_warning || '';
   if (!tasks.length) { list.innerHTML = '<div class="empty">还没有任务</div>'; return; }
   list.innerHTML = tasks.map(t => {
@@ -1324,7 +1377,8 @@ function renderRotate(tasks, data) {
       detail = t.message || '失败';
       cls = 'err';
     }
-    const copyBtn = t.has_secret && ['success', 'pending_activation'].includes(t.status)
+    if (taskHistoryDetail(t)) { detail = taskHistoryDetail(t); cls = 'await'; }
+    const copyBtn = (t.has_secret || t.has_credentials) && ['success', 'pending_activation'].includes(t.status)
       ? `<button class="copy-btn" data-action="copy">${t.status === 'pending_activation' ? '复制候选密钥' : '复制新 2FA'}</button>` : '';
     return `
       <div class="task" data-id="${esc(t.id)}">
@@ -1411,15 +1465,14 @@ $('rSubmitBtn').addEventListener('click', async () => {
     password: $('r_password').value,
     totp_secret: $('r_totp').value.trim(),
   };
-  const fb = $('rFeedback');
-  if (!payload.email || !payload.password || !payload.totp_secret) { fb.textContent = '请填写所有字段'; fb.classList.add('error'); return; }
-  fb.textContent = '提交中...'; fb.classList.remove('error');
+  if (!payload.email || !payload.password || !payload.totp_secret) { feedback('rFeedback', '请填写所有字段', 'error'); return; }
+  feedback('rFeedback', '提交中...');
   const btn = $('rSubmitBtn'); btn.disabled = true;
   try {
     const r = await fetch('/api/rotate/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-    if (r.ok) { fb.textContent = '已提交,任务进入队列'; fb.classList.add('ok'); $('r_email').value = ''; $('r_password').value = ''; $('r_totp').value = ''; refreshRotate(); }
-    else { const e = await r.json(); fb.textContent = e.error || '提交失败'; fb.classList.add('error'); }
-  } catch (e) { fb.textContent = '网络错误'; fb.classList.add('error'); }
+    if (r.ok) { feedback('rFeedback', '已提交,任务进入队列', 'ok'); $('r_email').value = ''; $('r_password').value = ''; $('r_totp').value = ''; refreshRotate(); }
+    else { const e = await r.json(); feedback('rFeedback', e.error || '提交失败', 'error'); }
+  } catch (e) { feedback('rFeedback', '网络错误', 'error'); }
   finally { btn.disabled = false; }
 });
 
@@ -1434,9 +1487,9 @@ $('rExportBtn').addEventListener('click', async () => {
 });
 
 /* ============ Cockpit 导出 ============ */
-function renderCockpit(tasks) {
+function renderCockpit(tasks, data = {}) {
   const list = $('cockpitTaskList');
-  renderStats($('cockpitStats'), tasks);
+  renderStats($('cockpitStats'), tasks, data);
   if (!tasks.length) { list.innerHTML = '<div class="empty">还没有任务</div>'; return; }
   list.innerHTML = tasks.map(t => {
     let detail = '', cls = '';
@@ -1449,10 +1502,11 @@ function renderCockpit(tasks) {
       detail = t.message || '失败';
       cls = 'err';
     }
-    const extra = t.status === 'success'
+    if (taskHistoryDetail(t)) { detail = taskHistoryDetail(t); cls = 'await'; }
+    const extra = t.status === 'success' && (!t.archived || t.has_result || t.has_json || t.has_credentials)
       ? `<button class="copy-btn" onclick="downloadCockpit('${t.id}')">下载 JSON</button>
          <button class="copy-btn" style="margin-left:6px;" onclick="copyCockpit('${t.id}')">复制 JSON</button>`
-      : (t.status === 'failed' ? `<button class="copy-btn" onclick="retryCockpit('${t.id}')">重试提取</button>` : '');
+      : (canRetryTask(t) ? `<button class="copy-btn" onclick="retryCockpit('${t.id}')">重试提取</button>` : '');
     return `
       <div class="task" data-id="${t.id}">
         ${badge(t.status)}
@@ -1473,30 +1527,32 @@ window.downloadCockpit = async function(id) {
   try {
     const r = await fetch('/api/cockpit/export?task_id=' + encodeURIComponent(id));
     const data = await r.json();
-    if (!r.ok || !data.text) { alert(data.error || '导出失败'); return; }
+    if (!r.ok || !data.text) { feedback('cFeedback', data.error || '导出失败', 'error'); return; }
     await download(data.text, data.filename || 'cockpit-account.json');
-  } catch (e) { alert('下载失败'); }
+  } catch (e) { feedback('cFeedback', '下载失败', 'error'); }
 };
 
 window.retryCockpit = async function(id) {
+  if (!taskHistory.cockpit.tasks.some(t => t.id === id && canRetryTask(t))) { feedback('cFeedback', '此历史任务不可重试，请核实结果后重新填写账号提交。', 'error'); return; }
   try {
     const r = await fetch('/api/cockpit/retry', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ task_id: id })
     });
     const data = await r.json();
-    if (!r.ok) { alert(data.error || '重试失败'); return; }
+    if (!r.ok) { feedback('cFeedback', data.error || '重试失败', 'error'); return; }
+    feedback('cFeedback', '已重新提交任务，正在重试提取', 'ok');
     refreshCockpit();
-  } catch (e) { alert('重试请求失败'); }
+  } catch (e) { feedback('cFeedback', '重试请求失败', 'error'); }
 };
 
 window.copyCockpit = async function(id) {
   try {
     const r = await fetch('/api/cockpit/export?task_id=' + encodeURIComponent(id));
     const data = await r.json();
-    if (!r.ok || !data.text) { alert(data.error || '导出失败'); return; }
+    if (!r.ok || !data.text) { feedback('cFeedback', data.error || '导出失败', 'error'); return; }
     await navigator.clipboard.writeText(data.text);
-  } catch (e) { alert('复制失败'); }
+  } catch (e) { feedback('cFeedback', '复制失败', 'error'); }
 };
 
 $('cReuseRotateBtn').addEventListener('click', async () => {
@@ -1504,7 +1560,7 @@ $('cReuseRotateBtn').addEventListener('click', async () => {
   if ($('cTextarea').value.trim() && !confirm('使用 2FA 更换结果替换当前粘贴内容？')) return;
   button.disabled = true;
   try {
-    const response = await fetch('/api/rotate/tasks');
+    const response = await fetch('/api/rotate/reuse-candidates');
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || '读取 2FA 结果失败');
     const latest = new Map();
@@ -1541,15 +1597,14 @@ $('cSubmitBtn').addEventListener('click', async () => {
     password: $('c_password').value,
     totp_secret: $('c_totp').value.trim(),
   };
-  const fb = $('cFeedback');
-  if (!payload.email || !payload.password || !payload.totp_secret) { fb.textContent = '请填写所有字段'; fb.classList.add('error'); return; }
-  fb.textContent = '提交中...'; fb.classList.remove('error');
+  if (!payload.email || !payload.password || !payload.totp_secret) { feedback('cFeedback', '请填写所有字段', 'error'); return; }
+  feedback('cFeedback', '提交中...');
   const btn = $('cSubmitBtn'); btn.disabled = true;
   try {
     const r = await fetch('/api/cockpit/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-    if (r.ok) { fb.textContent = '已提交，任务进入队列'; fb.classList.add('ok'); $('c_email').value = ''; $('c_password').value = ''; $('c_totp').value = ''; refreshCockpit(); }
-    else { const e = await r.json(); fb.textContent = e.error || '提交失败'; fb.classList.add('error'); }
-  } catch (e) { fb.textContent = '网络错误'; fb.classList.add('error'); }
+    if (r.ok) { feedback('cFeedback', '已提交，任务进入队列', 'ok'); $('c_email').value = ''; $('c_password').value = ''; $('c_totp').value = ''; refreshCockpit(); }
+    else { const e = await r.json(); feedback('cFeedback', e.error || '提交失败', 'error'); }
+  } catch (e) { feedback('cFeedback', '网络错误', 'error'); }
   finally { btn.disabled = false; }
 });
 
@@ -1569,9 +1624,9 @@ $('cExportBtn').addEventListener('click', async () => {
 });
 
 /* ============ 退出所有登录 ============ */
-function renderLogout(tasks) {
+function renderLogout(tasks, data = {}) {
   const list = $('logoutTaskList');
-  renderStats($('logoutStats'), tasks);
+  renderStats($('logoutStats'), tasks, data);
   if (!tasks.length) { list.innerHTML = '<div class="empty">还没有任务</div>'; return; }
   list.innerHTML = tasks.map(t => {
     let detail = '', cls = '';
@@ -1584,7 +1639,8 @@ function renderLogout(tasks) {
       detail = t.message || '失败';
       cls = 'err';
     }
-    const extra = t.status === 'failed'
+    if (taskHistoryDetail(t)) { detail = taskHistoryDetail(t); cls = 'await'; }
+    const extra = canRetryTask(t)
       ? `<button class="copy-btn" onclick="retryLogout('${t.id}')">重试</button>` : '';
     return `
       <div class="task" data-id="${t.id}">
@@ -1603,15 +1659,17 @@ function refreshLogout() {
 }
 
 window.retryLogout = async function(id) {
+  if (!taskHistory.logout.tasks.some(t => t.id === id && canRetryTask(t))) { feedback('lFeedback', '此历史任务不可重试，请核实结果后重新填写账号提交。', 'error'); return; }
   try {
     const r = await fetch('/api/logout/retry', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ task_id: id })
     });
     const data = await r.json();
-    if (!r.ok) { alert(data.error || '重试失败'); return; }
+    if (!r.ok) { feedback('lFeedback', data.error || '重试失败', 'error'); return; }
+    feedback('lFeedback', '已重新提交任务，正在重试退出', 'ok');
     refreshLogout();
-  } catch (e) { alert('重试请求失败'); }
+  } catch (e) { feedback('lFeedback', '重试请求失败', 'error'); }
 };
 
 $('lSubmitBtn').addEventListener('click', async () => {
@@ -1620,15 +1678,14 @@ $('lSubmitBtn').addEventListener('click', async () => {
     password: $('l_password').value,
     totp_secret: $('l_totp').value.trim(),
   };
-  const fb = $('lFeedback');
-  if (!payload.email || !payload.password || !payload.totp_secret) { fb.textContent = '请填写所有字段'; fb.classList.add('error'); return; }
-  fb.textContent = '提交中...'; fb.classList.remove('error');
+  if (!payload.email || !payload.password || !payload.totp_secret) { feedback('lFeedback', '请填写所有字段', 'error'); return; }
+  feedback('lFeedback', '提交中...');
   const btn = $('lSubmitBtn'); btn.disabled = true;
   try {
     const r = await fetch('/api/logout/submit', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
-    if (r.ok) { fb.textContent = '已提交，任务进入队列'; fb.classList.add('ok'); $('l_email').value = ''; $('l_password').value = ''; $('l_totp').value = ''; refreshLogout(); }
-    else { const e = await r.json(); fb.textContent = e.error || '提交失败'; fb.classList.add('error'); }
-  } catch (e) { fb.textContent = '网络错误'; fb.classList.add('error'); }
+    if (r.ok) { feedback('lFeedback', '已提交，任务进入队列', 'ok'); $('l_email').value = ''; $('l_password').value = ''; $('l_totp').value = ''; refreshLogout(); }
+    else { const e = await r.json(); feedback('lFeedback', e.error || '提交失败', 'error'); }
+  } catch (e) { feedback('lFeedback', '网络错误', 'error'); }
   finally { btn.disabled = false; }
 });
 
@@ -1844,6 +1901,80 @@ const taskPages = {
   cockpit: ['/api/cockpit/tasks', renderCockpit],
   logout: ['/api/logout/tasks', renderLogout],
 };
+const taskHistory = Object.fromEntries(Object.keys(taskPages).map(kind => [kind,
+  { page: 1, pageSize: 20, q: '', status: '', revision: 0, tasks: [], searchTimer: null }]));
+for (const kind of Object.keys(taskPages)) {
+  const list = $(kind === 'rebind' ? 'taskList' : kind + 'TaskList');
+  const toolbar = document.createElement('div');
+  toolbar.className = 'history-toolbar';
+  toolbar.id = kind + 'History';
+  toolbar.innerHTML = `
+    <input type="search" id="${kind}HistorySearch" placeholder="搜索邮箱 / 任务 ID / 消息" aria-label="搜索任务历史">
+    <select id="${kind}HistoryStatus" aria-label="任务状态"><option value="">全部状态</option>${Object.entries(BADGE).map(([status, label]) => `<option value="${status}">${label}${status === 'interrupted' ? '（上次中断）' : status === 'pending_activation' ? '（激活）' : ''}</option>`).join('')}</select>
+    <select id="${kind}HistorySize" aria-label="每页条数"><option value="20">每页 20 条</option><option value="50">每页 50 条</option><option value="100">每页 100 条</option></select>
+    <button class="btn ghost" id="${kind}HistoryPrev">上一页</button>
+    <span id="${kind}HistoryPage" aria-live="polite">第 1 页 · 共 0 条</span>
+    <button class="btn ghost" id="${kind}HistoryNext">下一页</button>
+    <button class="btn ghost" id="${kind}HistoryCleanup">清理已完成历史</button>
+    <p class="feedback history-note" id="${kind}HistoryWarning" role="status"></p>
+    <p class="feedback history-note" id="${kind}HistoryFeedback" role="status"></p>`;
+  list.before(toolbar);
+  const state = taskHistory[kind];
+  function change(delay = 0) {
+    state.page = 1;
+    state.revision++;
+    clearTimeout(state.searchTimer);
+    if (activePage === kind) { clearTimeout(timer); viewRevision++; }
+    state.searchTimer = setTimeout(() => { if (activePage === kind) scheduleActivePage(); }, delay);
+  }
+  $(kind + 'HistorySearch').addEventListener('input', event => { state.q = event.target.value.trim(); change(350); });
+  $(kind + 'HistoryStatus').addEventListener('change', event => { state.status = event.target.value; change(); });
+  $(kind + 'HistorySize').addEventListener('change', event => { state.pageSize = Number(event.target.value); change(); });
+  for (const [suffix, delta] of [['Prev', -1], ['Next', 1]]) {
+    $(kind + 'History' + suffix).addEventListener('click', () => {
+      state.page = Math.max(1, state.page + delta); state.revision++;
+      clearTimeout(state.searchTimer); scheduleActivePage();
+    });
+  }
+  $(kind + 'HistoryCleanup').addEventListener('click', () => cleanupTaskHistory(kind));
+}
+function renderTaskHistory(kind, data) {
+  const state = taskHistory[kind];
+  state.tasks = data.tasks;
+  state.page = Math.max(1, Number(data.page) || state.page);
+  const total = Number.isFinite(data.total) ? data.total : data.tasks.length;
+  const pages = Math.max(1, Number(data.pages) || Math.ceil(total / state.pageSize));
+  $(kind + 'HistoryPage').textContent = `第 ${state.page} / ${pages} 页 · 共 ${total} 条（最新优先）`;
+  $(kind + 'HistoryPrev').disabled = state.page <= 1;
+  $(kind + 'HistoryNext').disabled = state.page >= pages;
+  $(kind + 'HistoryWarning').textContent = [data.history_warning,
+    kind !== 'rotate' ? data.recovery_warning : '', data.circuit_open ? '队列已暂停，请核实服务状态。' : ''].filter(Boolean).join(' ');
+  taskPages[kind][1](data.tasks, data);
+}
+async function cleanupTaskHistory(kind) {
+  const state = taskHistory[kind];
+  const button = $(kind + 'HistoryCleanup');
+  const note = kind + 'HistoryFeedback';
+  if (button.disabled) return;
+  button.disabled = true;
+  feedback(note, '正在预览可清理历史…');
+  try {
+    const query = new URLSearchParams({ kind, q: state.q, status: state.status });
+    const response = await fetch('/api/history/cleanup-preview?' + query);
+    const preview = await response.json();
+    if (!response.ok) throw new Error(preview.error || '清理预览失败');
+    const ids = Array.isArray(preview.ids) ? preview.ids : [];
+    if (!ids.length) { feedback(note, '没有可清理的已完成历史'); return; }
+    if (!confirm(`将删除 ${ids.length} 条历史记录${preview.total > ids.length ? `（本次最多 ${preview.limit || ids.length} 条，共有 ${preview.total} 条可清理）` : ''}。\n不影响活动任务、待确认任务与已下载文件。是否继续？`)) {
+      feedback(note, '已取消清理'); return;
+    }
+    const { response: result, data } = await postJSON('/api/history/cleanup', { kind, ids });
+    if (!result.ok) throw new Error(data.error || '清理失败');
+    feedback(note, `已清理 ${data.deleted ?? 0} 条历史${data.protected ? `，保留 ${data.protected} 条受保护记录` : ''}`, 'ok');
+    await refreshTaskPage(kind, true);
+  } catch (error) { feedback(note, error.message || '清理失败', 'error'); }
+  finally { button.disabled = false; }
+}
 const visibleRequests = new Map();
 function pageIsVisible(page) {
   return activePage === page && document.visibilityState === 'visible';
@@ -1876,9 +2007,12 @@ function visibleRequest(page, path, render, invalidate = false) {
   return done;
 }
 function refreshTaskPage(page, invalidate = false) {
-  const [path, render] = taskPages[page];
-  return visibleRequest(page, path, data => {
-    if (Array.isArray(data.tasks)) render(data.tasks, data);
+  const [path] = taskPages[page];
+  const state = taskHistory[page];
+  const revision = state.revision;
+  const query = new URLSearchParams({ page: state.page, page_size: state.pageSize, q: state.q, status: state.status });
+  return visibleRequest(page, path + '?' + query, data => {
+    if (revision === state.revision && Array.isArray(data.tasks)) renderTaskHistory(page, data);
   }, invalidate);
 }
 async function pollActivePage(page, view) {

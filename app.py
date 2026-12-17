@@ -36,11 +36,13 @@ import zipfile
 from task_pool import (AdjustableExecutor as ThreadPoolExecutor, TaskGroup, QueueFull, ServiceStopping,
                        validate_parallel, validate_total_parallel, validate_queue_limit)
 from config_store import load_json_object, update_json_object, write_json_object
-from contextlib import nullcontext
+from history_service import HistoryService, HistoryUnavailable
+from task_history import TaskHistoryError, STATUSES
+from contextlib import nullcontext, closing
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, parse_qs
 
 ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
@@ -51,6 +53,7 @@ from lan_access import AccessPolicy
 SETTINGS_LOCK = threading.RLock()
 SUBMISSION_LOCK = threading.RLock()
 TASK_GROUP = None
+HISTORY = None
 
 
 def data_root():
@@ -706,7 +709,14 @@ def _reserve_tasks(manager, count):
 def _submit_managed_task(manager, task_id, previous=None):
     """Rollback registration when admission fails, leaving no phantom queued task."""
     try:
-        return manager.executor.submit(manager._run, task_id)
+        history = getattr(manager, "_history_service", None)
+        if history is not None:
+            if not history.capture(manager, task_id):
+                raise HistoryUnavailable("任务历史未能登记，请检查后重新提交。")
+        future = manager.executor.submit(manager._run, task_id)
+        if history is not None:
+            future.add_done_callback(lambda completed: history.after_future(manager, task_id, completed))
+        return future
     except BaseException:
         with manager.lock:
             if previous is None:
@@ -715,7 +725,61 @@ def _submit_managed_task(manager, task_id, previous=None):
                     manager.order.remove(task_id)
             else:
                 manager.tasks[task_id] = previous
+        history = getattr(manager, "_history_service", None)
+        if history is not None:
+            history.rejected(manager, task_id, previous)
         raise
+
+
+def _historical_rows(manager, include_sensitive=False):
+    history = getattr(manager, "_history_service", None)
+    if history is not None:
+        return history.all_tasks(manager._history_kind, include_payload=include_sensitive)
+    return manager.list_tasks(include_sensitive=include_sensitive)
+
+
+def _historical_tokens(manager):
+    history = getattr(manager, "_history_service", None)
+    if history is None:
+        return manager.token_accounts()
+    items = []
+    for task in history.all_tasks("cockpit", include_payload=True):
+        if task.get("status") == "success" and task.get("cockpit_json"):
+            item = dict(task["cockpit_json"])
+            item.update(_email=task.get("email", ""), _password=task.get("password", ""), _totp=task.get("totp_secret", ""))
+            items.append(item)
+    return items
+
+
+def _historical_cockpit_export(manager, task_id=None):
+    history = getattr(manager, "_history_service", None)
+    if history is None:
+        return manager.export(task_id)
+    rows = [history.get_task("cockpit", task_id, include_payload=True)] if task_id else history.all_tasks("cockpit", include_payload=True)
+    ready = [task for task in rows if task and task.get("status") == "success" and task.get("cockpit_json")]
+    if not ready:
+        return None, "任务不存在或尚未成功导出"
+    documents = [task["cockpit_json"] for task in ready]
+    filename = f"cockpit-accounts-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
+    if task_id:
+        safe = re.sub(r"[^A-Za-z0-9._@-]+", "_", ready[0].get("email", "")) or "account"
+        filename = f"cockpit-{safe}.json"
+    return {"text": json.dumps(documents[0] if len(documents) == 1 else documents, ensure_ascii=False, indent=2) + "\n",
+            "count": len(documents), "filename": filename}, ""
+
+
+def _tracked_manual(manager, task_id, operation, *args):
+    history = getattr(manager, "_history_service", None)
+    if history is not None:
+        history.capture(manager, task_id, mark_running=True)
+    try:
+        return operation(*args)
+    finally:
+        if history is not None:
+            try:
+                history.capture(manager, task_id)
+            except HistoryUnavailable:
+                pass  # Keep the true operation result; the page shows its warning.
 
 
 
@@ -2866,6 +2930,57 @@ class AppHandler(BaseHTTPRequestHandler):
         self.close_connection = True
         self._json(status, {"error": reason})
 
+    def _history(self):
+        return getattr(self.server, "history", None) or HISTORY
+
+    def _task_page(self, kind, manager, query_string):
+        query = parse_qs(query_string, keep_blank_values=True)
+        try:
+            page = int((query.get("page") or ["1"])[0])
+            size = int((query.get("page_size") or ["20"])[0])
+            search = (query.get("q") or [""])[0]
+            status = (query.get("status") or [""])[0]
+            if page < 1 or not 1 <= size <= 100 or len(search) > 200 or status and status not in STATUSES:
+                raise ValueError()
+            history = self._history()
+            if history is not None:
+                if kind == "rebind":
+                    with manager.lock:
+                        before = {task_id: task.get("status") for task_id, task in manager.tasks.items()}
+                    manager.list_tasks()  # Preserve existing pending-session expiration.
+                    for task_id, old_status in before.items():
+                        with manager.lock:
+                            changed = manager.tasks.get(task_id, {}).get("status") != old_status
+                        if changed:
+                            try:
+                                history.capture(manager, task_id)
+                            except HistoryUnavailable:
+                                pass
+                result = history.page(kind, page=page, page_size=size, query=search, status=status)
+            else:
+                rows = manager.list_tasks()
+                if search:
+                    lowered = search.casefold()
+                    rows = [row for row in rows if any(lowered in str(row.get(key, "")).casefold()
+                            for key in ("email", "old_email", "new_email", "id", "message", "step"))]
+                if status:
+                    rows = [row for row in rows if row.get("status") == status]
+                rows.sort(key=lambda row: (row.get("created") or 0, row.get("id", "")), reverse=True)
+                stats = {state: sum(row.get("status") == state for row in rows) for state in STATUSES}
+                stats["total"] = len(rows)
+                pages = max(1, (len(rows) + size - 1) // size)
+                page = min(page, pages)
+                result = {"tasks": rows[(page - 1) * size:page * size], "total": len(rows),
+                          "page": page, "page_size": size, "pages": pages, "stats": stats, "history_warning": ""}
+            result["circuit_open"] = manager.breaker.open
+            if kind == "rotate":
+                result["recovery_warning"] = manager.recovery_warning
+            self._json(200, result)
+        except (ValueError, TypeError):
+            self._json(400, {"error": "历史筛选参数无效，请检查页码、每页数量和状态。"})
+        except (HistoryUnavailable, TaskHistoryError):
+            self._json(503, {"error": "任务历史暂时无法读取，请检查数据目录。"})
+
     def do_GET(self):
         if self.path == "/healthz" and self._local_host():
             self._json(200, {"status": "ok"})
@@ -2878,7 +2993,7 @@ class AppHandler(BaseHTTPRequestHandler):
             self._html((ROOT / "index.html").read_bytes())
             return
         if path == "/api/tasks":
-            self._json(200, {"tasks": self.manager.list_tasks(), "circuit_open": self.manager.breaker.open})
+            self._task_page("rebind", self.manager, parsed.query)
             return
         if path == "/api/config":
             # 返回配置（不含敏感信息）
@@ -2905,52 +3020,73 @@ class AppHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/export":
             lines = []
-            for t in self.manager.list_tasks():
+            for t in _historical_rows(self.manager):
                 if t["status"] == "success":
                     lines.append(f"{t['new_email']}----{t['old_email']}")
             self._json(200, {"text": "\n".join(lines) + ("\n" if lines else ""), "count": len(lines)})
             return
         if path == "/api/rotate/tasks":
-            self._json(200, {"tasks": self.rotate_manager.list_tasks(), "circuit_open": self.rotate_manager.breaker.open,
-                             "recovery_warning": self.rotate_manager.recovery_warning})
+            self._task_page("rotate", self.rotate_manager, parsed.query)
+            return
+        if path == "/api/rotate/reuse-candidates":
+            self._json(200, {"tasks": _historical_rows(self.rotate_manager)})
             return
         if path == "/api/rotate/export":
             lines = []
-            for t in self.rotate_manager.list_tasks(include_sensitive=True):
+            for t in _historical_rows(self.rotate_manager, include_sensitive=True):
                 if t["status"] == "success":
                     lines.append(f"{t['email']}----{t['password']}----{t['new_secret']}")
             self._json(200, {"text": "\n".join(lines) + ("\n" if lines else ""), "count": len(lines)})
             return
         if path == "/api/cockpit/tasks":
-            self._json(200, {"tasks": self.cockpit_manager.list_tasks(), "circuit_open": self.cockpit_manager.breaker.open})
+            self._task_page("cockpit", self.cockpit_manager, parsed.query)
             return
         if path == "/api/logout/tasks":
-            self._json(200, {"tasks": self.logout_manager.list_tasks(), "circuit_open": self.logout_manager.breaker.open})
+            self._task_page("logout", self.logout_manager, parsed.query)
+            return
+        if path == "/api/history/cleanup-preview":
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            kind = (query.get("kind") or [""])[0]
+            if kind not in ("rebind", "rotate", "cockpit", "logout"):
+                self._json(400, {"error": "任务类型无效"})
+                return
+            history = self._history()
+            if history is None:
+                self._json(503, {"error": "任务历史服务未启用"})
+                return
+            try:
+                self._json(200, history.preview(kind, query=(query.get("q") or [""])[0], status=(query.get("status") or [""])[0]))
+            except (ValueError, TypeError):
+                self._json(400, {"error": "历史清理参数无效"})
+            except (HistoryUnavailable, TaskHistoryError):
+                self._json(503, {"error": "任务历史暂时无法读取"})
             return
         if path == "/api/doctor":
-            from urllib.parse import parse_qs
             qs = parse_qs(parsed.query)
             egress = (qs.get("egress") or ["1"])[0].lower() not in ("0", "false", "no")
             self._json(200, build_doctor_report(include_egress=egress))
             return
         if path == "/api/export/center/sources":
-            token_items = self.cockpit_manager.token_accounts()
-            rotate_tasks = self.rotate_manager.list_tasks()
-            rebind_tasks = self.manager.list_tasks()
+            history = self._history()
+            if history is not None:
+                counts = {kind: history.store.count(kind, status="success") for kind in ("cockpit", "rotate", "rebind")}
+            else:
+                counts = {"cockpit": len(self.cockpit_manager.token_accounts()),
+                          "rotate": sum(t.get("status") == "success" for t in self.rotate_manager.list_tasks()),
+                          "rebind": sum(t.get("status") == "success" for t in self.manager.list_tasks())}
             self._json(200, {
                 "formats": EXPORT_FORMATS,
                 "counts": {
-                    "tokens": len(token_items),
-                    "rotate": sum(1 for t in rotate_tasks if t.get("status") == "success"),
-                    "rebind": sum(1 for t in rebind_tasks if t.get("status") == "success"),
+                    "tokens": counts["cockpit"],
+                    "rotate": counts["rotate"],
+                    "rebind": counts["rebind"],
                 },
             })
             return
         if path == "/api/cockpit/export":
-            from urllib.parse import parse_qs
             qs = parse_qs(parsed.query)
             task_id = (qs.get("task_id") or [""])[0].strip() or None
-            data, err = self.cockpit_manager.export(task_id)
+            data, err = _historical_cockpit_export(self.cockpit_manager, task_id)
             if not data:
                 self._json(404, {"error": err})
                 return
@@ -2978,6 +3114,8 @@ class AppHandler(BaseHTTPRequestHandler):
             self._json(429, {"error": "排队容量不足，本批任务未提交；请分批提交或等完成后重试。", "code": "queue_full"})
         except ServiceStopping:
             self._json(503, {"error": "服务正在停止，暂不接收新任务，请在服务恢复后重试。", "code": "service_stopping"})
+        except (HistoryUnavailable, TaskHistoryError):
+            self._json(507, {"error": "任务历史保存失败，本次请求未能完整处理，请检查数据目录并核实任务状态。", "code": "history_unavailable"})
 
     def _dispatch_post(self, path):
         single = {"/api/submit", "/api/rotate/submit", "/api/cockpit/submit", "/api/logout/submit"}
@@ -3018,6 +3156,23 @@ class AppHandler(BaseHTTPRequestHandler):
 
     def _post_routes(self, path):
 
+        if path == "/api/history/cleanup":
+            history = self._history()
+            if history is None:
+                self._json(503, {"error": "任务历史服务未启用"})
+                return
+            try:
+                payload = json.loads(self._read_body().decode("utf-8"))
+                kind, ids = payload.get("kind"), payload.get("ids")
+                if kind not in ("rebind", "rotate", "cockpit", "logout") or not isinstance(ids, list) or len(ids) > 1000 or any(not isinstance(task_id, str) for task_id in ids):
+                    raise ValueError()
+                with SUBMISSION_LOCK:
+                    result = history.cleanup(kind, ids)
+                self._json(200, result)
+            except (ValueError, TypeError, AttributeError):
+                self._json(400, {"error": "历史清理参数无效，请先预览要清理的记录。"})
+            return
+
         if path == "/api/task/credentials":
             try:
                 payload = json.loads(self._read_body().decode("utf-8"))
@@ -3031,7 +3186,11 @@ class AppHandler(BaseHTTPRequestHandler):
             if manager is None:
                 self._json(400, {"error": "任务类型无效"})
                 return
-            task = next((t for t in manager.list_tasks(include_sensitive=True) if t["id"] == task_id), None)
+            if not isinstance(task_id, str) or not task_id or len(task_id) > 128:
+                self._json(400, {"error": "任务标识无效"})
+                return
+            history = self._history()
+            task = history.get_task(kind, task_id, include_payload=True) if history is not None else next((t for t in manager.list_tasks(include_sensitive=True) if t["id"] == task_id), None)
             permitted = task and (task["status"] == "success" or (kind == "rotate" and task["status"] == "pending_activation"))
             if not permitted:
                 self._json(404, {"error": "没有可读取的任务凭据"})
@@ -3103,9 +3262,9 @@ class AppHandler(BaseHTTPRequestHandler):
             try:
                 data = build_export_bundle(
                     fmt,
-                    self.cockpit_manager.token_accounts(),
-                    rotate_tasks=self.rotate_manager.list_tasks(include_sensitive=True),
-                    rebind_tasks=self.manager.list_tasks(include_sensitive=True),
+                    _historical_tokens(self.cockpit_manager),
+                    rotate_tasks=_historical_rows(self.rotate_manager, include_sensitive=True),
+                    rebind_tasks=_historical_rows(self.manager, include_sensitive=True),
                 )
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
@@ -3148,7 +3307,7 @@ class AppHandler(BaseHTTPRequestHandler):
                 return
             task_id = payload.get("task_id")
             code = payload.get("code")
-            ok, msg = self.manager.verify(task_id, code)
+            ok, msg = _tracked_manual(self.manager, task_id, self.manager.verify, task_id, code)
             self._json(200 if ok else 400, {"ok": ok, "message": msg})
             return
 
@@ -3159,7 +3318,8 @@ class AppHandler(BaseHTTPRequestHandler):
             except Exception:
                 self._json(400, {"error": "JSON 解析失败"})
                 return
-            ok, msg = self.manager.resend(payload.get("task_id"))
+            task_id = payload.get("task_id")
+            ok, msg = _tracked_manual(self.manager, task_id, self.manager.resend, task_id)
             self._json(200 if ok else 400, {"ok": ok, "message": msg})
             return
 
@@ -3365,7 +3525,7 @@ def main():
     access = AccessPolicy.from_env(args.host)
     storage = Path(args.data_dir).expanduser().resolve()
     storage.mkdir(parents=True, exist_ok=True)
-    global CFG, TASK_GROUP
+    global CFG, TASK_GROUP, HISTORY
     CFG = load_config(args.config or storage / "config.json")
     CFG["_data_dir"] = str(storage)
     port_override = args.port if args.port is not None else os.environ.get("CONSOLE_PORT")
@@ -3385,7 +3545,9 @@ def main():
         config_path = Path(CFG["_config_path"])
         if not config_path.exists():
             write_json_object(config_path, {k: v for k, v in CFG.items() if not k.startswith("_")})
-        with ThreadingHTTPServer((access.host, port), AppHandler) as server:
+        with closing(HistoryService(storage)) as history, ThreadingHTTPServer((access.host, port), AppHandler) as server:
+            HISTORY = history
+            server.history = history
             server.access_policy = access
             server.task_group = TASK_GROUP
             old_term = signal.getsignal(signal.SIGTERM)
@@ -3396,11 +3558,11 @@ def main():
             signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=stop_server, daemon=True).start())
             managers = []
             try:
-                for cls in (RebindManager, RotateManager, CockpitManager, LogoutManager):
-                    managers.append(cls(max_parallel))
+                for kind, cls in (("rebind", RebindManager), ("rotate", RotateManager), ("cockpit", CockpitManager), ("logout", LogoutManager)):
+                    managers.append(history.attach(kind, cls(max_parallel)))
                 (AppHandler.manager, AppHandler.rotate_manager,
                  AppHandler.cockpit_manager, AppHandler.logout_manager) = managers
-                server.daemon_threads = True
+                server.daemon_threads = False
                 print(f"[i] ChatGPT 账号运维网站已启动: http://{access.host}:{port}")
                 if not access.local:
                     print("[i] 局域网认证已开启；请使用服务器的局域网 IP 访问")

@@ -36,6 +36,8 @@ $appFiles = @(
     'lan_access.py',
     'task_pool.py',
     'config_store.py',
+    'task_history.py',
+    'history_service.py',
     'index.html',
     'mail_bridge.py',
     'recovery_store.py',

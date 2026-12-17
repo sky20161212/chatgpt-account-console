@@ -53,7 +53,7 @@ jobs:
           tags: chatgpt-account-console:latest
           cache-from: type=gha,scope=container-${{ matrix.arch }}
       - name: Check auth, native dependencies, persistence and restart
-        run: python3 scripts/smoke-container.py --image chatgpt-account-console:latest --platform '${{ matrix.platform }}'
+        run: python3 scripts/smoke-container.py --image chatgpt-account-console:latest --platform '${{ matrix.platform }}' --with-history
       - name: Export verified offline image
         env:
           ARCH: ${{ matrix.arch }}

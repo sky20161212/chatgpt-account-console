@@ -5,6 +5,8 @@
 !lan_access.py
 !task_pool.py
 !config_store.py
+!task_history.py
+!history_service.py
 !mail_bridge.py
 !recovery_store.py
 !index.html

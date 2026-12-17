@@ -11,7 +11,7 @@
 [![Proxy](https://img.shields.io/badge/proxy-auto-10b981?style=flat-square)](#代理自动出站默认-proxy-auto)
 [![Local](https://img.shields.io/badge/本机与局域网-Docker-6366f1?style=flat-square)](docs/deployment.md)
 
-默认本机免登录 · 局域网模式强制口令认证 · 无需数据库 · 四个任务队列独立并发 · 配置页实时调整线程数
+默认本机免登录 · 局域网模式强制口令认证 · 内置历史记录，无需外部数据库 · 四个任务队列独立并发 · 配置页实时调整线程数
 
 [核心功能](#核心功能) · [整体架构](#整体架构) · [快速开始](#快速开始) · [代理自动出站](#代理自动出站默认-proxy-auto) · [使用说明](#使用说明) · [常见问题](#常见问题)
 
@@ -30,6 +30,12 @@
 
 容量不足时整批拒绝提交（HTTP 429），输入保留，可分批或等任务完成后重试；服务停止接收时返回 HTTP 503。后台关闭时先统一停止所有队列的调度，再取消排队任务并等待已运行任务收尾。
 导出中心的“复用 2FA 更换结果”可将最新成功结果填入输入框，确认后再提交。待激活结果会跳过，重启恢复记录缺少原密码时需手动补齐。
+
+从 v1.2.0 起，四个队列自动保存任务历史，支持邮箱、任务 ID 和消息搜索、状态筛选及每页 20 / 50 / 100 条分页。重启前未完成的排队或执行任务显示“待确认”，不会自动重放。正常停止时取消的等待任务记为“已取消”。旧版本从未保存的历史无法补回，已有待填码和 2FA 恢复记录会继续接入。
+
+每个队列内存最多保留最近 100 条已完成记录，较早记录从磁盘分页读取。清理前先预览并确认，仅删除预览中的成功、失败和已取消历史，保护运行中、待填码、待激活和待确认任务。默认不按时间自动删除，也不删除已导出的文件或独立恢复备份。提交账号后的提示在网页中心显示，成功提示自动淡出，失败提示可手动关闭。
+
+历史摘要包含邮箱、状态和时间，必要结果加密保存，密码和旧登录密钥不写入历史。归档记录可以查看或导出已有结果，但不能使用未保存的密码自动重试。请备份整个 `work/history/`，Linux 须包含 `keys/.recovery-key`。详细迁移与备份要求见 [部署说明](docs/deployment.md)。
 
 ---
 
@@ -106,6 +112,7 @@ flowchart LR
     UI["index.html<br/>单文件前端（四个任务页签，导出中心含多格式导出 + 环境自检 + 配置页）"]
     API["app.py<br/>Python 标准库 HTTP 服务 · 127.0.0.1:8000"]
     Q["任务队列<br/>Rebind / Rotate / Cockpit / Logout<br/>各自并发 + 最大并行数"]
+    HISTORY["任务历史<br/>SQLite 索引与加密结果<br/>分页 / 搜索 / 安全清理"]
     PROXY["自动代理检测<br/>env → 系统代理 → 本机端口探测 → 直连"]
     MAIL["mail_bridge.py<br/>新邮箱取件 / 6 位验证码提取"]
     PYOPS["extras/pyops.py<br/>cockpit · rotate2fa · rebind-begin / rebind-resend / rebind-verify"]
@@ -114,6 +121,7 @@ flowchart LR
 
     UI --> API
     API --> Q
+    API --> HISTORY
     Q --> PROXY
     Q --> MAIL
     Q --> PYOPS
@@ -139,6 +147,10 @@ chatgpt-account-console/
 ├── mail_bridge.py              # 新邮箱取件 / 验证码提取
 ├── requirements.txt            # Python 依赖（curl_cffi、cryptography）
 ├── recovery_store.py           # 新 2FA 密钥的加密恢复记录
+├── task_history.py             # 内置 SQLite 任务历史、分页搜索与清理保护
+├── history_service.py          # 历史加密、重启恢复与内存缓存
+├── config_store.py             # 配置原子保存
+├── task_pool.py                # 共享调度、批次准入与并发限制
 ├── config.example.json         # 配置示例（复制为 config.json 使用）
 ├── accounts.example.txt        # 新邮箱凭证示例（复制为 accounts.txt）
 ├── rebind_tasks.example.txt    # 旧账号示例（复制为 rebind_tasks.txt）
